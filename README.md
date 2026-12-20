@@ -37,6 +37,19 @@
 
 **适用环境**　Windows x64、PowerShell 7 和 64 位 .NET Framework 编译器。[安装脚本](skills/tact/scripts/Install-LocalTask.ps1) 在本机编译 [LocalTask 源码](skills/tact/scripts/LocalTask.cs)，将调度器放到 Codex 主目录的 `scripts` 下。
 
+### [Orderly · 井然](skills/orderly/SKILL.md)
+
+**上次的做法留下，上次的数据别带过来。**
+
+“照上次的样子给乙做一份，这次只要合计。”井然会沿用合适的算法和版式，换成乙的资料。中途换了底表，接着用修订版算。下次给丙做明细，乙的数字和“只要合计”都留在乙那一单。
+
+有了新会话能读到的记录，换个对话也能接着做。进度跟着事项走，长期偏好在原处更新。只有当次会话信息时，会说明还缺什么。
+
+```text
+请帮我安装个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/orderly
+请把已安装的 orderly 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，已有同义规则就地更新，保留其他内容和工作区约定。
+```
+
 ---
 
 [MIT 许可证](LICENSE)
