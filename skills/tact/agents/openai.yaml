@@ -1,6 +1,6 @@
 interface:
   display_name: "Tact · 分寸"
-  short_description: "主动识别本地重任务，按电脑忙闲调节 CPU，协调不同对话里的资源使用。"
+  short_description: "按实际用量自动调节 CPU，让不同对话的批量处理任务协调使用内存、显卡和磁盘。"
   default_prompt: "$tact 把这批扫描合同做成能搜索文字的 PDF。"
 policy:
   allow_implicit_invocation: true

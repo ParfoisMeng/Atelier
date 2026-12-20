@@ -30,6 +30,29 @@ log() {
     if [ "$trace" = 1 ]; then printf '%s\n' "$1" >&2; fi
 }
 
+# Classify only commands submitted as heavy work. Explicit flags take precedence.
+if [ "$ram$gpu$io" = 000 ]; then
+    tool=${1##*/}
+    case "$tool" in
+        robocopy|xcopy|rsync|cp|tar|7z|zip|unzip) io=1 ;;
+        *)
+            prev=''
+            for word in "$@"; do
+                if [ "$tool" = ffmpeg ]; then
+                    if [ "$prev" = -hwaccel ] && [ "$word" != none ]; then gpu=1; break; fi
+                    case "$word" in
+                        *_nvenc|*_qsv|*_amf|*_videotoolbox|*_vaapi) gpu=1; break ;;
+                    esac
+                fi
+                case "$word" in
+                    *.[cC][sS][vV]|*.[tT][sS][vV]|*.[xX][lL][sS]|*.[xX][lL][sS][xX]|*.[pP][aA][rR][qQ][uU][eE][tT])
+                        ram=1; break ;;
+                esac
+                prev=$word
+            done ;;
+    esac
+fi
+
 pool=${CODEX_HOME:-"$HOME/.codex"}/tact
 run_task() {
     helper=$(dirname "$0")/tact-cpu.pl

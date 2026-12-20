@@ -278,6 +278,25 @@ internal static class Tact
         info.EnvironmentVariables["TACT_PERCENT"] = "%";
         return info;
     }
+    // Explicit flags describe an opaque job. Otherwise infer from executable and operands.
+    static Heavy Detect(string[] args, int start) {
+        string tool = Path.GetFileNameWithoutExtension(args[start]).ToLowerInvariant();
+        switch (tool) {
+            case "robocopy": case "xcopy": case "rsync": case "cp":
+            case "tar": case "7z": case "zip": case "unzip": return Heavy.IO;
+        }
+        for (int i = start + 1; i < args.Length; ++i) {
+            string arg = args[i].ToLowerInvariant();
+            if (tool == "ffmpeg") {
+                if (arg == "-hwaccel" && i + 1 < args.Length && args[i+1] != "none") return Heavy.Gpu;
+                if (arg.EndsWith("_nvenc") || arg.EndsWith("_qsv") || arg.EndsWith("_amf") ||
+                    arg.EndsWith("_videotoolbox") || arg.EndsWith("_vaapi")) return Heavy.Gpu;
+            }
+            if (arg.EndsWith(".csv") || arg.EndsWith(".tsv") || arg.EndsWith(".xlsx") ||
+                arg.EndsWith(".xls") || arg.EndsWith(".parquet")) return Heavy.Ram;
+        }
+        return Heavy.None;
+    }
     static int Run(string[] args) {
         bool trace = false;
         Heavy needed = Heavy.None;
@@ -295,6 +314,7 @@ internal static class Tact
             Console.Error.WriteLine("Usage: Tact.exe [--trace] [--ram] [--gpu] [--io] executable [arguments...]");
             return 2;
         }
+        if (needed == Heavy.None) needed = Detect(args, start);
         // Only this launcher joins the new job. The calling shell stays outside.
         job = CreateJobObject(IntPtr.Zero, null);
         Check(job != IntPtr.Zero);

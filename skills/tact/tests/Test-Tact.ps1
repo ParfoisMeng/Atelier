@@ -106,6 +106,24 @@ Start-Sleep -Seconds 30
     if (!(Test-Path -LiteralPath (Join-Path $root 'leaf.finished'))) { throw 'Did not wait for grandchild' }
     'PASS launch failure, combined slot reuse, grandchild completion and exit code'
 
+    # Isolate command recognition from the availability of third-party tools.
+    foreach ($tool in @('report.cmd','rsync.cmd','ffmpeg.cmd')) {
+        Set-Content -LiteralPath (Join-Path $root $tool) -Encoding ascii -Value '@exit /b 0'
+    }
+    function Assert-AutoSlot([string]$expected, [string[]]$words) {
+        $test = Start-ProbeProcess (@('--trace') + $words)
+        Assert-Exit $test 0
+        $log = $test.StandardError.ReadToEnd()
+        if ($expected -and $log -notmatch "acquired=$expected") { throw "Expected $expected in $log" }
+        if (!$expected -and $log -match 'acquired=') { throw "Unexpected slot: $log" }
+    }
+    Assert-AutoSlot 'Ram' @('report.cmd','sales detail.CSV')
+    Assert-AutoSlot 'IO' @('rsync.cmd','data.csv','out')
+    Assert-AutoSlot 'Gpu' @('ffmpeg.cmd','-c:v','h264_nvenc')
+    Assert-AutoSlot '' @('ffmpeg.cmd','-c:v','libx264')
+    Assert-AutoSlot 'IO' @('--io','report.cmd','out.xlsx')
+    'PASS automatic resource slots, CPU-only encoder and explicit override'
+
     $batch = Join-Path $root 'test command.cmd'
     $absent = Start-ProbeProcess @($batch)
     if (!$absent.WaitForExit(5000) -or $absent.ExitCode -eq 0) { throw 'Missing batch command did not fail' }

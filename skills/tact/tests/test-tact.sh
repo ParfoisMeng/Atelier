@@ -70,11 +70,38 @@ grep -q 'nested resource request' nested
 "$tact" --gpu --ram --io true
 echo 'PASS nested request and combined resource reuse'
 
+# Detect slots without GPU hardware, spreadsheet libraries or vendor binaries.
+printf 'one\n' > 'input data.CSV'
+"$tact" --trace cp 'input data.CSV' table 2>copy.trace
+grep -q 'acquired ram=0 gpu=0 io=1' copy.trace
+printf '#!/bin/sh\nexit 0\n' > ffmpeg
+chmod +x ffmpeg
+"$tact" --trace ./ffmpeg -c:v h264_videotoolbox 2>hw.trace
+grep -q 'acquired ram=0 gpu=1 io=0' hw.trace
+"$tact" --trace ./ffmpeg -c:v libx264 2>sw.trace
+if grep -q acquired sw.trace; then exit 1; fi
+"$tact" --trace sh -c 'echo ready >loaded; exec sleep 30' sh 'input data.CSV' 2>ram.trace &
+owner=$!
+wait_for ready loaded
+grep -q 'acquired ram=1 gpu=0 io=0' ram.trace
+"$tact" --trace cat 'input data.CSV' >readback 2>blocked &
+waiter=$!
+wait_for waiting blocked
+"$tact" --trace --io cat 'input data.CSV' >stream 2>stream.trace
+grep -q 'acquired ram=0 gpu=0 io=1' stream.trace
+kill -TERM "$owner"
+wait "$owner" || :
+owner=''
+wait "$waiter"
+waiter=''
+cmp readback stream
+echo 'PASS automatic slots, queuing, explicit override and CPU-only encoder'
+
 # A saturated foreground group should yield CPU and reclaim its share after a peer exits.
 if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi
 "$tact" --trace sh -c '
     for i in $(seq 1 "$1"); do
-        perl -e "alarm 32; 1 while 1" &
+        perl -e "alarm 48; 1 while 1" &
     done
     wait
 ' sh "$cores" </dev/null 2>cpu.trace &
@@ -83,6 +110,21 @@ wait_for 'tasks=1 ' cpu.trace
 "$tact" --trace sleep 30 </dev/null 2>peer.trace &
 waiter=$!
 wait_for 'tasks=2 ' cpu.trace
+awk -F '[= %]+' '$2 == 2 && $6 >= $4 - 1.0 { spare=1 } END { exit !spare }' cpu.trace || { cat cpu.trace; exit 1; }
+kill -TERM "$waiter"
+wait "$waiter" || :
+waiter=''
+echo 'PASS spare CPU from a sleeping peer'
+
+# Compete with real CPU work, not an idle slot.
+"$tact" --trace sh -c '
+    for i in $(seq 1 "$1"); do
+        perl -e "alarm 24; 1 while 1" &
+    done
+    wait
+' sh "$cores" </dev/null 2>busy.trace &
+waiter=$!
+wait_for 'tasks=2 ' busy.trace
 sleep 4.5
 kill -TERM "$waiter"
 wait "$waiter" || :
@@ -90,7 +132,7 @@ waiter=''
 # A raised cap affects the next sample. Allow several cycles on a busy host.
 n=0
 until awk -F '[= %]+' '
-    $2 == 2 && $6 > 0 && $6 <= 42.5 && $10 < 100 { busy=1 }
+    $2 == 2 && $6 > 0 && $6 < $4 * 0.85 { busy=1; rounds=0 }
     $2 == 2 && busy && $8 < 65 { yielded=1; shared=$8 }
     $2 == 1 && yielded && $6 == $4 { rounds++; actual=$8; target=$6 }
     END { exit !(rounds >= 2 && (actual > shared || target <= shared)) }' cpu.trace; do

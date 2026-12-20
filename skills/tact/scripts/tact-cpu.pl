@@ -73,25 +73,35 @@ sub members {
     return %active;
 }
 
-# Reserve 15% for interactive work. Divide the rest across live task groups.
+# Share spare CPU after allowing for the measured demand of quieter groups.
 sub adjust {
     my ($current, $duty) = @_;
     my $scale = $cores * ($current->[0] - $previous->[0]);
     my %active = members();
-    my ($mine, $managed, $total) = (0, 0, 0);
+    my ($managed, $total) = (0, 0);
+    my %usage;
     while (my ($pid, $entry) = each %{$current->[2]}) {
         my ($group, $time) = @$entry;
         my $old = $previous->[2]{$pid};
         my $used = max(0, $time - ($old ? $old->[1] : 0)) / $scale;
         $total += $used;
         $managed += $used if $active{$group};
-        $mine += $used if $group == $worker;
+        $usage{$group} += $used if $active{$group};
     }
     $total = ($current->[1] - $previous->[1]) / $scale unless $mac;
     $previous = $current;
     my $budget = max(0.10, 0.85 - max(0, $total - $managed));
     my $count = scalar keys %active;
-    my $cap = $budget / $count;
+    my $mine = $usage{$worker} || 0;
+    my ($left, $remaining) = ($budget, $count);
+    my @peers = map { ($usage{$_} || 0) * 1.25 + 0.005 }
+                grep { $_ != $worker } keys %active;
+    for my $demand (sort { $a <=> $b } @peers) {
+        last if $demand >= $left / $remaining;
+        $left -= $demand;
+        --$remaining;
+    }
+    my $cap = $left / $remaining;
     my $next = $mine > 0 ? min(1, max(0.05, $duty * $cap / $mine)) : 1;
     printf STDERR "tasks=%d pool=%.1f%% cap=%.1f%% task=%.1f%% duty=%.1f%%\n",
         $count, 100*$budget, 100*$cap, 100*$mine, 100*$next if $trace;
