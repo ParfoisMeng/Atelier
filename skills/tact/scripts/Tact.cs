@@ -56,6 +56,18 @@ internal static class Tact
     [DllImport(K)] static extern uint GetTickCount();
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct IOCounts {
+        public ulong reads, writes, other, readBytes, writtenBytes, otherBytes;
+    }
+    [DllImport(K, SetLastError=true)] static extern bool QueryInformationJobObject(IntPtr job, int kind, [Out] long[] ids, int length, IntPtr returned);
+    [DllImport(K)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+    [DllImport(K)] static extern bool GetProcessIoCounters(IntPtr process, out IOCounts counters);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, out int value, int size, IntPtr length);
+    [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr process, int kind, ref int value, int size);
+    [DllImport("gdi32.dll")] static extern int D3DKMTGetProcessSchedulingPriorityClass(IntPtr process, out int priority);
+    [DllImport("gdi32.dll")] static extern int D3DKMTSetProcessSchedulingPriorityClass(IntPtr process, int priority);
+
     const int SampleMs = 2000;
     [Flags] enum Heavy { None = 0, Ram = 1, Gpu = 2, IO = 4 }
     // The launcher is a job member. Leave its sole, non-inheritable handle
@@ -124,10 +136,11 @@ internal static class Tact
         }
         // Windows reports per-process GPU counters. Sum clients of the same
         // physical engine, then take the busiest engine, never the sum of engines.
-        static int Load(bool gpu) {
+        static int Load(bool gpu, Dictionary<int,int> clients = null) {
             string query = gpu
                 ? "SELECT Name,UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"
                 : "SELECT Name,PercentIdleTime FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk";
+            if (clients != null) query += " WHERE UtilizationPercentage > 0";
             int peak = -1;
             try {
                 using (var search = new ManagementObjectSearcher(query)) {
@@ -143,6 +156,12 @@ internal static class Tact
                         if (gpu) {
                             int pos = name.IndexOf("_luid_", StringComparison.Ordinal);
                             if (pos < 0) continue;
+                            int pid;
+                            if (clients != null && pos > 4 && int.TryParse(name.Substring(4, pos - 4), out pid)) {
+                                int old;
+                                clients.TryGetValue(pid, out old);
+                                clients[pid] = Math.Max(old, percent);
+                            }
                             string key = name.Substring(pos);
                             int used;
                             engines.TryGetValue(key, out used);
@@ -151,7 +170,8 @@ internal static class Tact
                         peak = Math.Max(peak, percent);
                     }
                 }
-            } catch (ManagementException) { return -1; }
+            } catch (TimeoutException) { return -1; }
+              catch (ManagementException) { return -1; }
               catch (UnauthorizedAccessException) { return -1; }
               catch (COMException) { return -1; }
             return peak;
@@ -162,17 +182,16 @@ internal static class Tact
             return load;
         }
         // Wait without holding CPU shares or partial reservations.
-        public bool Acquire(Heavy needed, bool automatic, bool trace) {
-            bool waiting = false, wasLight = false;
+        public bool Acquire(Heavy needed, bool trace) {
+            bool waiting = false;
             var pressure = new Stopwatch();
             while (true) {
                 var memory = ReadMemory();
                 string busy = null;
-                int load = -1;
                 if (Available(memory) < Reserve((int)(memory.physical >> 20))) busy = "low memory";
-                if (busy == null && (needed & Heavy.IO) != 0 && (load = Measure(Heavy.IO, trace)) >= 90)
+                if (busy == null && (needed & Heavy.IO) != 0 && Measure(Heavy.IO, trace) >= 90)
                     busy = "disk busy";
-                if (busy == null && (needed & Heavy.Gpu) != 0 && (load = Measure(Heavy.Gpu, trace)) >= 90)
+                if (busy == null && (needed & Heavy.Gpu) != 0 && Measure(Heavy.Gpu, trace) >= 90)
                     busy = "GPU busy";
                 if (busy != null) {
                     if (!pressure.IsRunning) {
@@ -183,28 +202,23 @@ internal static class Tact
                         Console.Error.WriteLine("Tact: {0}. Command not started.", busy);
                         return false;
                     }
-                    wasLight = false;
                     System.Threading.Thread.Sleep(SampleMs);
                     continue;
                 }
                 pressure.Reset();
                 if (needed == Heavy.None) return true;
 
-                // Automatic jobs request one device only. Explicit flags and
-                // unknown or moderate load reserve both lanes of each device.
                 int mask = (int)needed, held = 0;
-                bool light = automatic && load >= 0 && load <= 25;
-                if (!light) mask |= (mask & (int)(Heavy.IO | Heavy.Gpu)) << 2;
                 for (int bit = 1; bit <= mask; bit <<= 1) {
                     if ((mask & bit) == 0) continue;
                     if (!Take(End + bit)) break;
                     held |= bit;
                 }
-                if (held == mask || (light && wasLight && Take(End + (mask << 2)))) {
+                if (held == mask) {
+                    reserved = needed;
                     if (trace) Console.Error.WriteLine("acquired={0}", needed);
                     return true;
                 }
-                wasLight = light;
                 for (int bit = 1; bit <= mask; bit <<= 1)
                     if ((held & bit) != 0) Release(End + bit);
                 // A nested launcher cannot wait for slots held by its own ancestors.
@@ -216,6 +230,88 @@ internal static class Tact
                 System.Threading.Thread.Sleep(SampleMs);
             }
         }
+        // Explicit reservations can wait before launch. A running job never
+        // waits on a lock: it advertises its active phases and yields via the OS.
+        Heavy reserved, active;
+        void Mark(Heavy kind, bool used) {
+            if ((reserved & kind) != 0) return;
+            int offset = End + (int)kind;
+            if (!used && (active & kind) != 0) {
+                Release(offset);
+                active &= ~kind;
+            } else if (used && (active & kind) == 0 && Take(offset)) active |= kind;
+        }
+        sealed class Client {
+            public IOCounts last;
+            public bool ioLow, gpuLow;
+        }
+        Dictionary<int,Client> clients = new Dictionary<int,Client>();
+        static readonly int launcher = Process.GetCurrentProcess().Id;
+
+        // Only lower normal priority, and only undo our own change.
+        static void Priority(IntPtr handle, bool gpu, bool lower, ref bool changed) {
+            if (changed == lower) return;
+            const int ProcessIoPriority = 33;
+            int current;
+            int rc = gpu ? D3DKMTGetProcessSchedulingPriorityClass(handle, out current)
+                : NtQueryInformationProcess(handle, ProcessIoPriority, out current, 4, IntPtr.Zero);
+            if (rc != 0) return;
+            if (current != (changed ? 1 : 2)) { changed = false; return; }
+            int target = lower ? 1 : 2;
+            rc = gpu ? D3DKMTSetProcessSchedulingPriorityClass(handle, target)
+                : NtSetInformationProcess(handle, ProcessIoPriority, ref target, 4);
+            if (rc == 0) changed = lower;
+        }
+
+        public void Devices(uint count, double elapsed, bool trace) {
+            // JobObjectBasicProcessIdList starts with two DWORDs, then x64 PIDs.
+            var ids = new long[count + 16];
+            if (!QueryInformationJobObject(job, 3, ids, ids.Length * 8, IntPtr.Zero)) return;
+            var gpu = new Dictionary<int,int>();
+            bool measured = Load(true, gpu) >= 0;
+            var live = new Dictionary<int,Client>();
+            bool ioActive = false, gpuActive = false;
+            for (int i = 1; i <= (ids[0] >> 32); i++) {
+                int pid = (int)ids[i];
+                if (pid == launcher) continue;
+                try {
+                    using (var process = Process.GetProcessById(pid)) {
+                        IntPtr handle = process.Handle;
+                        bool member;
+                        if (!IsProcessInJob(handle, job, out member) || !member) continue;
+                        Client c;
+                        if (!clients.TryGetValue(pid, out c)) c = new Client();
+                        live[pid] = c;
+                        IOCounts io;
+                        double rate = -1;
+                        bool reading = false;
+                        if (GetProcessIoCounters(handle, out io)) {
+                            double bytes = (double)io.readBytes + io.writtenBytes - c.last.readBytes - c.last.writtenBytes;
+                            double ops = (double)io.reads + io.writes - c.last.reads - c.last.writes;
+                            rate = bytes / elapsed / 1048576;
+                            reading = rate >= (c.ioLow ? 2 : 4) || ops / elapsed >= (c.ioLow ? 256 : 512);
+                            c.last = io;
+                        }
+                        int percent;
+                        gpu.TryGetValue(pid, out percent);
+                        bool rendering = measured && percent >= (c.gpuLow ? 5 : 10);
+                        ioActive |= reading;
+                        gpuActive |= rendering;
+                        Priority(handle, false, reading, ref c.ioLow);
+                        Priority(handle, true, rendering, ref c.gpuLow);
+                        if (trace && (live.Count == 1 || reading || rendering || c.ioLow || c.gpuLow))
+                            Console.Error.WriteLine("pid={0} io={1:F1}MiB/s gpu={2} ioLow={3} gpuLow={4}",
+                                pid, rate, measured ? percent + "%" : "unknown", c.ioLow, c.gpuLow);
+                    }
+                } catch (ArgumentException) { } // Child exited during sampling.
+                  catch (InvalidOperationException) { }
+                  catch (Win32Exception) { }
+            }
+            clients = live;
+            Mark(Heavy.IO, ioActive);
+            Mark(Heavy.Gpu, gpuActive);
+        }
+
         // Amounts are in hundredths of machine CPU. Each seat also holds its
         // latest request and current reservation, separate from the usage meter.
         const int Full = 10000;
@@ -359,22 +455,6 @@ internal static class Tact
         info.EnvironmentVariables["TACT_PERCENT"] = "%";
         return info;
     }
-    // Explicit flags describe an opaque job. Otherwise infer from executable and operands.
-    static Heavy Detect(string[] args, int start) {
-        string tool = Path.GetFileNameWithoutExtension(args[start]).ToLowerInvariant();
-        switch (tool) {
-            case "robocopy": case "xcopy": case "rsync": case "cp":
-            case "tar": case "7z": case "zip": case "unzip": return Heavy.IO;
-        }
-        if (tool != "ffmpeg") return Heavy.None;
-        for (int i = start + 1; i < args.Length; ++i) {
-            string arg = args[i].ToLowerInvariant();
-            if (arg == "-hwaccel" && i + 1 < args.Length && args[i+1] != "none") return Heavy.Gpu;
-            if (arg.EndsWith("_nvenc") || arg.EndsWith("_qsv") || arg.EndsWith("_amf") ||
-                arg.EndsWith("_videotoolbox") || arg.EndsWith("_vaapi")) return Heavy.Gpu;
-        }
-        return Heavy.None;
-    }
     static int Run(string[] args) {
         bool trace = false;
         Heavy needed = Heavy.None;
@@ -392,8 +472,6 @@ internal static class Tact
             Console.Error.WriteLine("Usage: Tact.exe [--trace] [--ram] [--gpu] [--io] executable [arguments...]");
             return 2;
         }
-        bool automatic = needed == Heavy.None;
-        if (automatic) needed = Detect(args, start);
         // Only this launcher joins the new job. The calling shell stays outside.
         job = CreateJobObject(IntPtr.Zero, null);
         Check(job != IntPtr.Zero);
@@ -403,7 +481,7 @@ internal static class Tact
         };
         Check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)));
         using (var pool = new Pool()) {
-            if (!pool.Acquire(needed, automatic, trace)) return 75;
+            if (!pool.Acquire(needed, trace)) return 75;
             if (needed != Heavy.None)
                 Environment.SetEnvironmentVariable(HeavyOwner, typeof(Tact).Assembly.Location);
             return Launch(args, start, trace, pool);
@@ -439,6 +517,7 @@ internal static class Tact
         }
     }
     static int Watch(Process child, bool trace, Pool pool, Sample before, int cap) {
+        var clock = Stopwatch.StartNew();
         bool exited = false;
         while (true) {
             if (exited) System.Threading.Thread.Sleep(SampleMs);
@@ -450,6 +529,9 @@ internal static class Tact
             if (interval <= 0) continue;
             double own = 100 * (now.task - before.task) / interval;
             double busy = 100 * (1 - (now.idle - before.idle) / interval);
+            double elapsed = clock.Elapsed.TotalSeconds;
+            clock.Restart();
+            pool.Devices(now.processes, elapsed, trace);
             before = now;
             int budget = pool.Sync(now, busy, own);
             if (cap != pool.Share) { cap = pool.Share; SetCap(cap); }

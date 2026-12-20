@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# Windows x64. Resource flags use an isolated pool. Workers only sleep or write markers.
+# Windows x64. Workers and resource locks use an isolated directory.
 [CmdletBinding()]
 param([string]$Source)
 $ErrorActionPreference = 'Stop'
@@ -54,6 +54,19 @@ try {
     @'
 param($mode)
 $ErrorActionPreference = 'Stop'
+if ($mode -eq 'phases') {
+    $buffer = New-Object byte[] 1048576
+    $file = [IO.File]::Create((Join-Path $PWD 'block'))
+    try {
+        for ($i = 0; $i -lt 120; $i++) {
+            $file.Position = 0
+            $file.Write($buffer, 0, $buffer.Length)
+            Start-Sleep -Milliseconds 40
+        }
+    } finally { $file.Dispose() }
+    Start-Sleep -Seconds 6
+    exit 0
+}
 if ($mode -eq 'second') { Set-Content second.started $PID; exit 0 }
 if ($mode -eq 'leaf') {
     Set-Content leaf.pid $PID
@@ -108,26 +121,21 @@ Start-Sleep -Seconds 30
     if (!(Test-Path -LiteralPath (Join-Path $root 'leaf.finished'))) { throw 'Did not wait for grandchild' }
     'PASS launch failure, combined slot reuse, grandchild completion and exit code'
 
-    # Isolate command recognition from the availability of third-party tools.
-    foreach ($tool in @('report.cmd','rsync.cmd','ffmpeg.cmd')) {
+    # A familiar executable name or codec must not trigger a reservation.
+    foreach ($tool in @('rsync.cmd','ffmpeg.cmd')) {
         Set-Content -LiteralPath (Join-Path $root $tool) -Encoding ascii -Value '@exit /b 0'
+        $plain = Start-ProbeProcess @('--trace',$tool,'-c:v','h264_nvenc')
+        Assert-Exit $plain 0
+        if ($plain.StandardError.ReadToEnd() -match 'acquired=|load\.') { throw 'Name-based reservation' }
     }
-    function Assert-AutoSlot([string]$expected, [string[]]$words) {
-        $test = Start-ProbeProcess (@('--trace') + $words)
-        Assert-Exit $test 0
-        $log = $test.StandardError.ReadToEnd()
-        if ($expected -and $log -notmatch "acquired=$expected") { throw "Expected $expected in $log" }
-        if (!$expected -and $log -match 'acquired=') { throw "Unexpected slot: $log" }
-    }
-    Set-Content -LiteralPath (Join-Path $root 'sales detail.CSV') -Value 'item,amount'
-    Assert-AutoSlot '' @('report.cmd','sales detail.CSV')
-    Assert-AutoSlot '' @('report.cmd','future.xlsx')
-    Assert-AutoSlot 'Ram' @('--ram','report.cmd','sales detail.CSV')
-    Assert-AutoSlot 'IO' @('rsync.cmd','data.csv','out')
-    Assert-AutoSlot 'Gpu' @('ffmpeg.cmd','-c:v','h264_nvenc')
-    Assert-AutoSlot '' @('ffmpeg.cmd','-c:v','libx264')
-    Assert-AutoSlot 'IO' @('--io','report.cmd','out.xlsx')
-    'PASS automatic resource slots, CPU-only encoder and explicit override'
+    'PASS no command or argument classification'
+
+    $phases = Start-ProbeProcess (@('--trace') + $workers + 'phases')
+    if (!$phases.WaitForExit(22000)) { throw 'Timed out running I/O phases' }
+    Assert-Exit $phases 0
+    $log = $phases.StandardError.ReadToEnd()
+    if ($log -notmatch '(?s)ioLow=True.*ioLow=False') { throw "Missing I/O priority change: $log" }
+    'PASS automatic I/O priority and recovery in one worker'
 
     $dest = New-Item -ItemType Directory -Path (Join-Path $root 'copy target')
     $copy = Start-ProbeProcess @('--trace', 'xcopy.exe', $worker, $dest.FullName, '/Y', '/Q')

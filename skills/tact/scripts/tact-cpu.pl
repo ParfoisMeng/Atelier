@@ -6,7 +6,7 @@ use Fcntl qw(LOCK_EX LOCK_NB);
 use Time::HiRes qw(sleep clock_gettime CLOCK_MONOTONIC);
 use List::Util qw(min max sum);
 
-my ($trace, $pool) = splice @ARGV, 0, 2;
+my ($trace, $pool, $reserve_io, $reserve_gpu) = splice @ARGV, 0, 4;
 sub now { clock_gettime(CLOCK_MONOTONIC) }
 sub plain {
     warn "cpu=nice\n" if $trace;
@@ -18,15 +18,41 @@ my $cores = $mac ? qx(/usr/sbin/sysctl -n hw.logicalcpu) : qx(getconf _NPROCESSO
 my $hz = $mac ? 1 : POSIX::sysconf(&POSIX::_SC_CLK_TCK);
 plain() unless $cores && $cores > 0 && $hz && -w $pool;
 
+my $worker;
+
+# Read only this group's device counters. Shared DRM fds refer to one client.
+sub linux_devices {
+    my ($pid, $entry, $engines) = @_;
+    if (open my $io, '<', "/proc/$pid/io") {
+        while (<$io>) {
+            $entry->[2] += $1 if /^(?:read|write)_bytes:\s+(\d+)/;
+        }
+    }
+    for my $fd (glob "/proc/$pid/fd/[0-9]*") {
+        next unless (readlink($fd) // '') =~ m{^/dev/dri/};
+        $fd =~ s{/fd/}{/fdinfo/};
+        open my $info, '<', $fd or next;
+        my ($card, $client, %time);
+        while (<$info>) {
+            $card = $1 if /^drm-pdev:\s+(\S+)/;
+            $client = $1 if /^drm-client-id:\s+(\d+)/;
+            $time{$1} = $2 if /^drm-engine-([^:]+):\s+(\d+)\s+ns/;
+        }
+        next unless defined $client;
+        $card //= '';
+        $engines->{"$card/$client/$_"} = $time{$_} for keys %time;
+    }
+}
+
 # Keep cumulative CPU times per PID so completed processes never subtract work.
 sub snapshot {
-    my %ticks;
+    my (%ticks, %engines);
     my $busy;
     if ($mac) {
-        open my $ps, '-|', '/bin/ps', '-A', '-o', 'pid=,pgid=,time=' or return;
+        open my $ps, '-|', '/bin/ps', '-A', '-o', 'pid=,pgid=,time=,inblk=,oublk=' or return;
         while (<$ps>) {
-            next unless /^\s*(\d+)\s+(\d+)\s+(?:(\d+):)?(\d+):([\d.]+)/;
-            $ticks{$1} = [$2, ($3 || 0)*3600 + $4*60 + $5];
+            next unless /^\s*(\d+)\s+(\d+)\s+(?:(\d+):)?(\d+):([\d.]+)(?:\s+(\d+)\s+(\d+))?/;
+            $ticks{$1} = [$2, ($3 || 0)*3600 + $4*60 + $5, defined $7 ? $6 + $7 : undef];
         }
         close $ps or return;
     } else {
@@ -40,14 +66,15 @@ sub snapshot {
             my $pid = $1;
             my @v = split ' ', $line;
             $ticks{$pid} = [$v[2], ($v[11] + $v[12]) / $hz];
+            linux_devices($pid, $ticks{$pid}, \%engines) if defined $worker && $v[2] == $worker;
         }
     }
     return unless %ticks;
-    return [now(), $busy, \%ticks];
+    return [now(), $busy, \%ticks, \%engines];
 }
 
 my $previous = snapshot() or plain();
-my $worker = fork();
+$worker = fork();
 defined $worker or plain();
 if (!$worker) {
     setpgid(0, 0) or die "Tact: setpgid: $!\n";
@@ -73,10 +100,50 @@ sub members {
     return %active;
 }
 
+# Running groups never block on a reservation. When another group already
+# uses this device, let the existing CPU pacing loop space out submissions.
+my %lease;
+sub contested {
+    my ($name, $active) = @_;
+    if (!$active) { delete $lease{$name}; return 0 }
+    return 0 if $lease{$name};
+    open my $file, '>>', "$pool/$name.lock" or return 0;
+    return 1 unless flock($file, LOCK_EX | LOCK_NB);
+    $lease{$name} = $file;
+    return 0;
+}
+
+sub devices {
+    my ($current, $elapsed, $io) = @_;
+    my $rate = defined $io ? $io / $elapsed / ($mac ? 1 : 1048576) : undef;
+    my $gpu;
+    while (my ($key, $ns) = each %{$current->[3]}) {
+        my $prior = $previous->[3]{$key};
+        next unless defined $prior;
+        $gpu = max($gpu // 0, min(100, ($ns - $prior) / (1e7 * $elapsed)));
+    }
+    my $reading = defined $rate && $rate >= ($mac ? 128 : 4);
+    my $rendering = defined $gpu && $gpu >= 10;
+    my $disk_busy = !$reserve_io && contested('io', $reading);
+    my $gpu_busy = !$reserve_gpu && contested('gpu', $rendering);
+    if ($reading && !$mac && open my $psi, '<', '/proc/pressure/io') {
+        $disk_busy = 1 if <$psi> =~ /^some avg10=([\d.]+)/ && $1 >= 20;
+    }
+    if ($trace) {
+        my $value = defined $rate ? sprintf('%.1f%s', $rate, $mac ? 'blocks/s' : 'MiB/s') : 'unknown';
+        my $engine = defined $gpu ? sprintf('%.1f%%', $gpu) : 'unknown';
+        my $yield = $disk_busy ? 'io' : $gpu_busy ? 'gpu' : 'none';
+        warn "io=$value gpu=$engine yield=$yield\n";
+    }
+    return $disk_busy || $gpu_busy;
+}
+
 # Share spare CPU after allowing for the measured demand of quieter groups.
 sub adjust {
     my ($current, $duty) = @_;
-    my $scale = $cores * ($current->[0] - $previous->[0]);
+    my $elapsed = $current->[0] - $previous->[0];
+    my $scale = $cores * $elapsed;
+    my $io;
     my %active = members();
     my ($managed, $total) = (0, 0);
     my %usage;
@@ -84,11 +151,15 @@ sub adjust {
         my ($group, $time) = @$entry;
         my $old = $previous->[2]{$pid};
         my $used = max(0, $time - ($old ? $old->[1] : 0)) / $scale;
+        if ($group == $worker && defined $entry->[2]) {
+            $io += max(0, $entry->[2] - ($old ? ($old->[2] // 0) : 0));
+        }
         $total += $used;
         $managed += $used if $active{$group};
         $usage{$group} += $used if $active{$group};
     }
     $total = ($current->[1] - $previous->[1]) / $scale unless $mac;
+    my $yield = devices($current, $elapsed, $io);
     $previous = $current;
     my $budget = max(0.10, 0.85 - max(0, $total - $managed));
     my $count = scalar keys %active;
@@ -103,6 +174,7 @@ sub adjust {
     }
     my $cap = $left / $remaining;
     my $next = $mine > 0 ? min(1, max(0.05, $duty * $cap / $mine)) : 1;
+    $next = min($next, 0.75) if $yield;
     printf STDERR "tasks=%d pool=%.1f%% cap=%.1f%% task=%.1f%% duty=%.1f%%\n",
         $count, 100*$budget, 100*$cap, 100*$mine, 100*$next if $trace;
     return $next;
@@ -117,6 +189,7 @@ sub start_guard {
     if (!$guard) {
         close $pipe;
         close $seat;
+        %lease = ();
         $SIG{$_} = 'IGNORE' for qw(INT TERM HUP);
         my $byte;
         kill 'CONT', -$worker unless sysread($read, $byte, 1);

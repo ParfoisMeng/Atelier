@@ -7,7 +7,7 @@ fi
 if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
 set -eu
 
-auto=0 trace=0 adaptive=1 ram=0 gpu=0 io=0
+trace=0 adaptive=1 ram=0 gpu=0 io=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --trace) trace=1 ;;
@@ -30,24 +30,6 @@ log() {
     if [ "$trace" = 1 ]; then printf '%s\n' "$1" >&2; fi
 }
 
-# Classify only commands submitted as heavy work. Explicit flags take precedence.
-if [ "$ram$gpu$io" = 000 ]; then
-    auto=1
-    tool=${1##*/}
-    case "$tool" in
-        robocopy|xcopy|rsync|cp|tar|7z|zip|unzip) io=1 ;;
-        ffmpeg)
-            prev=''
-            for word in "$@"; do
-                if [ "$prev" = -hwaccel ] && [ "$word" != none ]; then gpu=1; break; fi
-                case "$word" in
-                    *_nvenc|*_qsv|*_amf|*_videotoolbox|*_vaapi) gpu=1; break ;;
-                esac
-                prev=$word
-            done ;;
-    esac
-fi
-
 pool=${CODEX_HOME:-"$HOME/.codex"}/tact
 run_task() {
     helper=$(dirname "$0")/tact-cpu.pl
@@ -56,7 +38,7 @@ run_task() {
        command -v perl >/dev/null 2>&1 &&
        perl -MPOSIX -MFcntl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -MList::Util -e 1 2>/dev/null &&
        mkdir -p "$pool"; then
-        exec nice -n 10 perl "$helper" "$trace" "$pool" "$@"
+        exec nice -n 10 perl "$helper" "$trace" "$pool" "$io" "$gpu" "$@"
     fi
     log 'cpu=nice nice=+10'
     exec nice -n 10 "$@"
@@ -105,29 +87,22 @@ gpu_load() {
 wait_for_resources() {
     deadline=0
     while :; do
-        light=0 busy=''
+        busy=''
         if low_memory; then
             busy='low memory'
         else
             if [ "$io" = 1 ]; then
                 load=$(disk_load)
                 log "load.io=${load:-unknown}"
-                if [ -n "$load" ]; then
-                    if [ "$load" -ge 20 ]; then busy='disk busy'
-                    elif [ "$auto" = 1 ] && [ "$load" -lt 3 ]; then light=1; fi
-                fi
+                if [ -n "$load" ] && [ "$load" -ge 20 ]; then busy='disk busy'; fi
             fi
             if [ "$gpu" = 1 ] && [ -z "$busy" ]; then
                 load=$(gpu_load)
                 log "load.gpu=${load:-unknown}"
-                if [ -n "$load" ]; then
-                    if [ "$load" -ge 90 ]; then busy='GPU busy'
-                    elif [ "$auto" = 1 ] && [ "$load" -le 25 ]; then light=1; fi
-                fi
+                if [ -n "$load" ] && [ "$load" -ge 90 ]; then busy='GPU busy'; fi
             fi
         fi
         [ -n "$busy" ] || return 0
-        was_light=0
         now=$(date +%s)
         if [ "$deadline" -eq 0 ]; then
             deadline=$((now + 60))
@@ -177,8 +152,6 @@ take() {
         fi
     else
         case "$2" in
-            5) exec 5>>"$slot" ;;
-            6) exec 6>>"$slot" ;;
             7) exec 7>>"$slot" ;;
             8) exec 8>>"$slot" ;;
             9) exec 9>>"$slot" ;;
@@ -191,32 +164,22 @@ take() {
     return 1
 }
 
-# Explicit flags and unknown or moderate pressure reserve both lanes.
-device() {
-    if [ "$light" = 1 ]; then
-        take "$1" "$2" || { [ "$was_light" = 1 ] && take "$1-extra" "$3"; }
-    else
-        take "$1" "$2" && take "$1-extra" "$3"
-    fi
-}
-
 acquire() {
     if [ "$ram" = 1 ]; then take ram 7 || return 1; fi
-    if [ "$gpu" = 1 ]; then device gpu 8 6 || return 1; fi
-    if [ "$io" = 1 ]; then device io 9 5 || return 1; fi
+    if [ "$gpu" = 1 ]; then take gpu 8 || return 1; fi
+    if [ "$io" = 1 ]; then take io 9 || return 1; fi
     return 0
 }
 
-held='' waiting=0 was_light=0
+held='' waiting=0
 while :; do
     wait_for_resources
     if acquire; then break; fi
-    was_light=$light
     if [ "$platform" = Darwin ]; then
         for fd in $held; do zsystem flock -u "$fd"; done
         held=''
     else
-        exec 5>&- 6>&- 7>&- 8>&- 9>&-
+        exec 7>&- 8>&- 9>&-
     fi
     if [ "$waiting" = 0 ]; then log "waiting=$slot"; waiting=1; fi
     sleep 2

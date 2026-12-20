@@ -70,14 +70,14 @@ grep -q 'nested resource request' nested
 "$tact" --gpu --ram --io true
 echo 'PASS nested request and combined resource reuse'
 
-# Detect slots without GPU hardware, spreadsheet libraries or vendor binaries.
+# Executable names, codecs and file extensions never select a reservation.
 printf 'one\n' > 'input data.CSV'
 "$tact" --trace cp 'input data.CSV' table 2>copy.trace
-grep -q 'acquired ram=0 gpu=0 io=1' copy.trace
+if grep -q acquired copy.trace; then exit 1; fi
 printf '#!/bin/sh\nexit 0\n' > ffmpeg
 chmod +x ffmpeg
 "$tact" --trace ./ffmpeg -c:v h264_videotoolbox 2>hw.trace
-grep -q 'acquired ram=0 gpu=1 io=0' hw.trace
+if grep -q acquired hw.trace; then exit 1; fi
 "$tact" --trace ./ffmpeg -c:v libx264 2>sw.trace
 if grep -q acquired sw.trace; then exit 1; fi
 "$tact" --trace --ram sh -c 'echo ready >loaded; exec sleep 30' 2>ram.trace &
@@ -98,7 +98,7 @@ owner=''
 wait "$waiter"
 waiter=''
 cmp readback stream
-echo 'PASS explicit memory lock, small table bypass, automatic copy and hardware encoder slots'
+echo 'PASS explicit memory lock and no command classification'
 
 # Supply synthetic OS readings to an isolated launcher, never exhaust the runner.
 probe=$CODEX_HOME/scripts/probe
@@ -132,7 +132,7 @@ case "$(uname -s)" in
         mkdir -p drm/card0/device
         gpu_sample() { echo "$1" >drm/card0/device/gpu_busy_percent; }
         echo 'some avg10=38.50 avg60=12.00' >io.stats
-        "$probe" --trace cp table saved 2>io.trace &
+        "$probe" --trace --io cp table saved 2>io.trace &
         waiter=$!
         wait_for 'disk busy' io.trace
         [ ! -e saved ]
@@ -144,34 +144,62 @@ case "$(uname -s)" in
         ;;
 esac
 gpu_sample 97
-printf '#!/bin/sh\necho started >"$1"\nexec sleep "$2"\n' >ffmpeg
-"$probe" --trace ./ffmpeg first 30 h264_qsv 2>gpu.trace &
-owner=$!
+"$probe" --trace --gpu sh -c 'echo started >first' 2>gpu.trace &
+waiter=$!
 wait_for 'GPU busy' gpu.trace
 [ ! -e first ]
 gpu_sample 12
-wait_for started first
-"$probe" --trace ./ffmpeg parallel 0 h264_qsv 2>parallel.trace &
-waiter=$!
-wait_for started parallel
 wait "$waiter"
 waiter=''
-grep -q started parallel
-grep -q waiting parallel.trace
-kill -0 "$owner"
-gpu_sample ''
-"$probe" --trace ./ffmpeg fallback 0 h264_qsv 2>fallback.trace &
-waiter=$!
-wait_for waiting fallback.trace
-grep -q 'load.gpu=unknown' fallback.trace
-[ ! -e fallback ]
-kill -TERM "$owner"
-wait "$owner" || :
-owner=''
-wait "$waiter"
-waiter=''
-grep -q started fallback
-echo 'PASS GPU pressure, low-load concurrency and missing counter fallback'
+grep -q started first
+echo 'PASS explicit GPU reservation waits for recovery'
+
+if [ "$(uname -s)" = Linux ]; then
+    # An unmarked worker starts under contention and changes phases in place.
+    "$tact" --trace --io sh -c 'echo ready >device; exec sleep 30' 2>device.trace &
+    owner=$!
+    wait_for ready device
+    "$tact" --trace perl -e '
+        open my $f, ">", "payload" or die $!;
+        for (1..48) { print $f "x" x 1048576; select undef,undef,undef,.08 }
+        close $f;
+        sleep 5
+    ' </dev/null 2>phases.trace &
+    waiter=$!
+    wait_for 'yield=io' phases.trace
+    wait "$waiter"
+    waiter=''
+    cat phases.trace
+    awk '/yield=io/ { busy=1 } busy && /duty=75.0%/ { slowed=1 }
+         slowed && /yield=none/ { recovered=1 }
+         END { exit !recovered }' phases.trace
+    kill -TERM "$owner"
+    wait "$owner" || :
+    owner=''
+    echo 'PASS real process I/O contention and recovery'
+
+    # Feed two DRM client samples through the same parser used for procfs.
+    mkdir -p fake/fd fake/fdinfo
+    ln -s /dev/dri/renderD128 fake/fd/5
+    sed 's@/proc/$pid/fd/@fake/fd/@' "$src/tact-cpu.pl" >"$CODEX_HOME/scripts/tact-cpu.pl"
+    printf 'drm-client-id: 42\ndrm-engine-render: 0 ns\n' >fake/fdinfo/5
+    "$tact" --gpu sh -c 'echo ready >gpu-owner; exec sleep 30' &
+    owner=$!
+    wait_for ready gpu-owner
+    "$tact" --trace sleep 9 </dev/null 2>drm.trace &
+    waiter=$!
+    wait_for 'gpu=unknown' drm.trace
+    printf 'drm-client-id: 42\ndrm-engine-render: 1500000000 ns\n' >fake/fdinfo/5
+    wait_for 'yield=gpu' drm.trace
+    wait_for 'gpu=0.0% yield=none' drm.trace
+    wait "$waiter"
+    waiter=''
+    kill -TERM "$owner"
+    wait "$owner" || :
+    owner=''
+    install -m 644 "$src/tact-cpu.pl" "$CODEX_HOME/scripts/tact-cpu.pl"
+    echo 'PASS per-client GPU usage, contention and release'
+fi
 
 # A saturated foreground group should yield CPU and reclaim its share after a peer exits.
 if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi
