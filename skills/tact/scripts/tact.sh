@@ -35,6 +35,11 @@ if [ "$ram$gpu$io" = 000 ]; then
 fi
 
 pool=${CODEX_HOME:-"$HOME/.codex"}/tact
+# Reopening an inherited lock descriptor can release the outer reservation.
+if [ "${TACT_HEAVY_OWNER:-}" = "$pool" ]; then
+    echo 'Tact: nested resource request. Put all flags on the outer command.' >&2
+    exit 1
+fi
 mkdir -p "$pool"
 case "$platform" in
     Darwin)
@@ -90,10 +95,6 @@ until acquire; do
         held=''
     else
         exec 7>&- 8>&- 9>&-
-    fi
-    if [ "${TACT_HEAVY_OWNER:-}" = "$pool" ]; then
-        echo 'Tact: nested resource wait. Put all flags on the outer command.' >&2
-        exit 1
     fi
     if [ "$waiting" = 0 ]; then log "waiting=$slot"; waiting=1; fi
     sleep 1

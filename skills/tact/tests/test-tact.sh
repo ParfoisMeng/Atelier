@@ -34,7 +34,14 @@ wait_for() {
 "$tact" --gpu sh -c 'echo ready >owner; exec sleep 30' &
 owner=$!
 wait_for ready owner
-ps -o nice= -p "$owner" | awk 'NR == 1 { if ($1 >= 10) ok=1 } END { exit !ok }'
+before=$(ps -o nice= -p "$$")
+after=$(ps -o nice= -p "$owner")
+echo "nice: parent=$before task=$after"
+awk -v base="$before" -v task="$after" 'BEGIN {
+    expected = base + 10
+    if (expected > 19) expected = 19
+    exit !(task != "" && task + 0 == expected)
+}'
 "$tact" --trace --ram --gpu sh -c 'echo started >second' 2>trace &
 waiter=$!
 wait_for waiting trace
@@ -52,6 +59,6 @@ echo 'PASS lower priority, no partial reservation, contention and release'
 rc=0
 "$tact" --gpu "$tact" --ram --gpu true 2>nested || rc=$?
 [ "$rc" -eq 1 ]
-grep -q 'nested resource wait' nested
+grep -q 'nested resource request' nested
 "$tact" --gpu --ram --io true
-echo 'PASS nested wait and combined resource reuse'
+echo 'PASS nested request and combined resource reuse'
