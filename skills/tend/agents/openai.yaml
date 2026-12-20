@@ -1,4 +1,4 @@
 interface:
   display_name: "Tend · 井然"
   short_description: "换个对话接着做，记住长期偏好，复用上次的方法并换成本次资料。"
-  default_prompt: "用 $tend 接着写上周五没写完的周报，测试结果刚补齐，开发进度用修订表。"
+  default_prompt: "$tend 测试结果到了，出这周的周报吧。"
