@@ -15,10 +15,10 @@ description: 在 Windows、macOS 或 Linux 上启动本地重任务前使用。�
 & .\scripts\Install-Tact.ps1 -Update
 $codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $tact = Join-Path $codexDir 'scripts\Tact.exe'
-& $tact --trace --io "$env:WINDIR\System32\hostname.exe"
+& $tact --trace --io "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Sleep -Seconds 5"
 ```
 
-日常直接用已安装的 `Tact.exe` 和同目录的 `Tact.pool`。不必更改系统执行策略。若脚本执行受限但允许本地编译，可在技能目录的命令提示符中直接用编译器首次安装，已存在的程序仍按正常升级流程处理。
+验证时应看到名额已取得和至少一轮含 `pool`、`cap` 的 CPU 采样。日常直接用已安装的 `Tact.exe` 和同目录的 `Tact.pool`。不必更改系统执行策略。若脚本执行受限但允许本地编译，可在技能目录的命令提示符中直接用编译器首次安装，已存在的程序仍按正常升级流程处理。
 
 ```bat
 if not defined CODEX_HOME set "CODEX_HOME=%USERPROFILE%\.codex"
@@ -45,10 +45,10 @@ bin="${CODEX_HOME:-$HOME/.codex}/scripts"
 mkdir -p "$bin"
 install -m 644 scripts/tact-cpu.pl "$bin/tact-cpu.pl"
 install -m 755 scripts/tact.sh "$bin/tact"
-"$bin/tact" --trace --io printf '%s\n' 'Tact OK' </dev/null
+"$bin/tact" --trace --io sleep 5 </dev/null
 ```
 
-验证时查看标准错误里的 `cpu=adaptive`（动态调节）或 `cpu=nice`（只降低优先级）。动态调节复用本机的 Perl 和标准模块。缺少运行条件时沿用低优先级模式，不自动安装依赖。
+验证时查看标准错误里的 `cpu=adaptive`（动态调节）或 `cpu=nice`（只降低优先级）。动态模式还应能看到含 `pool`、`cap` 的采样。动态调节复用本机的 Perl 和标准模块。缺少运行条件时沿用低优先级模式，不自动安装依赖。
 
 回到项目目录后以普通前台命令运行。任务不需要读取输入时可以用 `</dev/null`。需要读管道或文件时保留原输入。对暂停敏感的浏览器验收、带严格超时的测试或网络任务加 `--nice-only`，仍可使用资源排队。
 
