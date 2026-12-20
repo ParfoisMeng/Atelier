@@ -14,6 +14,11 @@ internal static class LocalTask
         public long user, kernel, periodUser, periodKernel;
         public uint faults, processes, active, terminated;
     }
+    const uint JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x20;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const int JobObjectExtendedLimitInformation = 9;
+
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION starts with the basic limits.
     [StructLayout(LayoutKind.Sequential)]
     struct Limits {
         public long processTime, jobTime;
@@ -22,6 +27,10 @@ internal static class LocalTask
         public uint active;
         public UIntPtr affinity;
         public uint priority, schedulingClass;
+        // IO_COUNTERS followed by four SIZE_T fields.
+        public ulong readOperations, writeOperations, otherOperations;
+        public ulong readBytes, writeBytes, otherBytes;
+        public UIntPtr processMemoryLimit, jobMemoryLimit, peakProcessMemoryUsed, peakJobMemoryUsed;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct CpuRate { public uint flags, rate; }
@@ -36,6 +45,7 @@ internal static class LocalTask
     const string K = "kernel32.dll";
     [DllImport(K, SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr security, string name);
     [DllImport(K, SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport(K, SetLastError=true)] static extern bool TerminateJobObject(IntPtr job, uint exitCode);
     [DllImport(K, SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits info, int length);
     [DllImport(K, SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref CpuRate info, int length);
     [DllImport(K, SetLastError=true)] static extern bool QueryInformationJobObject(IntPtr job, int kind, out Accounting info, int length, IntPtr returned);
@@ -46,7 +56,10 @@ internal static class LocalTask
 
     const int SampleMs = 2000;
     [Flags] enum Heavy { None = 0, Ram = 1, Gpu = 2, IO = 4 }
+    // The launcher is a job member. Leave its sole, non-inheritable handle
+    // open until process exit; closing it earlier would kill the launcher too.
     static IntPtr job;
+    const string HeavyOwner = "LOCALTASK_HEAVY_OWNER";
     static void Check(bool ok) {
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
@@ -117,6 +130,10 @@ internal static class LocalTask
                 }
                 for (int bit = 1; bit <= (int)Heavy.IO; bit <<= 1)
                     if ((held & bit) != 0) Release(End + bit);
+                // A nested launcher cannot wait for slots held by its own ancestors.
+                if (string.Equals(Environment.GetEnvironmentVariable(HeavyOwner),
+                        typeof(LocalTask).Assembly.Location, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Nested LocalTask resource wait: put all heavy flags on the outer launcher.");
                 if (trace && !waiting) Console.Error.WriteLine("waiting={0}", needed);
                 waiting = true;
                 System.Threading.Thread.Sleep(SampleMs);
@@ -262,24 +279,29 @@ internal static class LocalTask
         // Only this launcher joins the new job. The calling shell stays outside.
         job = CreateJobObject(IntPtr.Zero, null);
         Check(job != IntPtr.Zero);
-        var limits = new Limits { flags = 0x20, priority = (uint)ProcessPriorityClass.BelowNormal };
-        Check(SetInformationJobObject(job, 2, ref limits, Marshal.SizeOf(limits)));
+        var limits = new Limits {
+            flags = JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            priority = (uint)ProcessPriorityClass.BelowNormal
+        };
+        Check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)));
         using (var pool = new Pool()) {
             pool.Acquire(needed, trace);
+            if (needed != Heavy.None)
+                Environment.SetEnvironmentVariable(HeavyOwner, typeof(LocalTask).Assembly.Location);
             return Launch(args, start, trace, pool);
         }
     }
     static int Launch(string[] args, int start, bool trace, Pool pool) {
         Check(AssignProcessToJobObject(job, Process.GetCurrentProcess().Handle));
         Sample before = Read();
-        int budget = pool.Sync(before, 0, 0);
+        pool.Sync(before, 0, 0);
         int cap = pool.Share;
         SetCap(cap);
         string file = args[start];
         var argv = new StringBuilder();
         if (file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
             // Keep batch arguments as data when crossing into PowerShell.
-            argv.Append("-NoProfile -CommandWithArgs ").Append(Quote("$exe = $args[0]; $rest = @($args | Select-Object -Skip 1); & $exe @rest; exit $LASTEXITCODE")).Append(' ').Append(Quote(file));
+            argv.Append("-NoProfile -CommandWithArgs ").Append(Quote("$ErrorActionPreference = 'Stop'; $exe = $args[0]; $rest = @($args | Select-Object -Skip 1); & $exe @rest; exit $LASTEXITCODE")).Append(' ').Append(Quote(file));
             file = "pwsh.exe";
         }
         for (int i = start + 1; i < args.Length; i++) {
@@ -288,25 +310,35 @@ internal static class LocalTask
         }
         var launch = new ProcessStartInfo(file, argv.ToString()) { UseShellExecute = false };
         using (Process child = Process.Start(launch)) {
-            bool exited = false;
-            while (true) {
-                if (exited) System.Threading.Thread.Sleep(SampleMs);
-                else exited = child.WaitForExit(SampleMs);
-                Sample now = Read();
-                // Account for children that outlive their immediate parent.
-                if (exited && now.processes == 1) break;
-                double interval = now.total - before.total;
-                if (interval <= 0) continue;
-                double own = 100 * (now.task - before.task) / interval;
-                double busy = 100 * (1 - (now.idle - before.idle) / interval);
-                before = now;
-                budget = pool.Sync(now, busy, own);
-                if (cap != pool.Share) { cap = pool.Share; SetCap(cap); }
-                if (trace) Console.Error.WriteLine("system={0:F1}% task={1:F1}% headroom={2}MiB active={3} pool={4}% tasks={5} leader={6} cap={7:F2}% processes={8} demand={9:F2}%",
-                    busy, own, now.freeMiB, now.interactive, budget, pool.Count, pool.Leader, cap / 100.0, now.processes - 1, pool.Request / 100.0);
+            try {
+                return Watch(child, trace, pool, before, cap);
+            } catch (Exception e) {
+                // Stop the job while this process still owns the resource locks.
+                try { Console.Error.WriteLine("LocalTask: " + e.Message); }
+                finally { Check(TerminateJobObject(job, 1)); }
+                return 1;
             }
-            return child.ExitCode;
         }
+    }
+    static int Watch(Process child, bool trace, Pool pool, Sample before, int cap) {
+        bool exited = false;
+        while (true) {
+            if (exited) System.Threading.Thread.Sleep(SampleMs);
+            else exited = child.WaitForExit(SampleMs);
+            Sample now = Read();
+            // Account for children that outlive their immediate parent.
+            if (exited && now.processes == 1) break;
+            double interval = now.total - before.total;
+            if (interval <= 0) continue;
+            double own = 100 * (now.task - before.task) / interval;
+            double busy = 100 * (1 - (now.idle - before.idle) / interval);
+            before = now;
+            int budget = pool.Sync(now, busy, own);
+            if (cap != pool.Share) { cap = pool.Share; SetCap(cap); }
+            if (trace) Console.Error.WriteLine("system={0:F1}% task={1:F1}% headroom={2}MiB active={3} pool={4}% tasks={5} leader={6} cap={7:F2}% processes={8} demand={9:F2}%",
+                busy, own, now.freeMiB, now.interactive, budget, pool.Count, pool.Leader, cap / 100.0, now.processes - 1, pool.Request / 100.0);
+        }
+        return child.ExitCode;
     }
     static int Main(string[] args) {
         try { return Run(args); }
