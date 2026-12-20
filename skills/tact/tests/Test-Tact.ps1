@@ -134,8 +134,13 @@ Start-Sleep -Seconds 30
     if (!$phases.WaitForExit(22000)) { throw 'Timed out running I/O phases' }
     Assert-Exit $phases 0
     $log = $phases.StandardError.ReadToEnd()
-    if ($log -notmatch '(?s)ioLow=True.*ioLow=False') { throw "Missing I/O priority change: $log" }
-    'PASS automatic I/O priority and recovery in one worker'
+    if ($log -notmatch '(?s)devices=IO.*devices=None') { throw "Missing I/O reservation or release: $log" }
+    if ($log -notmatch 'ioLow=True' -and $log -match 'preserved\.io=([0134])') {
+        "PASS preserved existing I/O priority $($Matches[1])"
+    } elseif ($log -match '(?s)ioLow=True.*ioLow=False') {
+        'PASS automatic I/O priority and recovery in one worker'
+    } else { throw "Missing I/O priority change: $log" }
+    'PASS measured I/O reservation and release'
 
     $dest = New-Item -ItemType Directory -Path (Join-Path $root 'copy target')
     $copy = Start-ProbeProcess @('--trace', 'xcopy.exe', $worker, $dest.FullName, '/Y', '/Q')

@@ -249,18 +249,27 @@ internal static class Tact
         static readonly int launcher = Process.GetCurrentProcess().Id;
 
         // Only lower normal priority, and only undo our own change.
-        static void Priority(IntPtr handle, bool gpu, bool lower, ref bool changed) {
+        static void Priority(IntPtr handle, bool gpu, bool lower, ref bool changed, bool trace) {
             if (changed == lower) return;
             const int ProcessIoPriority = 33;
             int current;
             int rc = gpu ? D3DKMTGetProcessSchedulingPriorityClass(handle, out current)
                 : NtQueryInformationProcess(handle, ProcessIoPriority, out current, 4, IntPtr.Zero);
-            if (rc != 0) return;
-            if (current != (changed ? 1 : 2)) { changed = false; return; }
+            string kind = gpu ? "gpu" : "io";
+            if (rc != 0) {
+                if (trace) Console.Error.WriteLine("query.{0}=0x{1:X8}", kind, rc);
+                return;
+            }
+            if (current != (changed ? 1 : 2)) {
+                if (trace) Console.Error.WriteLine("preserved.{0}={1}", kind, current);
+                changed = false;
+                return;
+            }
             int target = lower ? 1 : 2;
             rc = gpu ? D3DKMTSetProcessSchedulingPriorityClass(handle, target)
                 : NtSetInformationProcess(handle, ProcessIoPriority, ref target, 4);
             if (rc == 0) changed = lower;
+            else if (trace) Console.Error.WriteLine("set.{0}=0x{1:X8}", kind, rc);
         }
 
         public void Devices(uint count, double elapsed, bool trace) {
@@ -297,8 +306,8 @@ internal static class Tact
                         bool rendering = measured && percent >= (c.gpuLow ? 5 : 10);
                         ioActive |= reading;
                         gpuActive |= rendering;
-                        Priority(handle, false, reading, ref c.ioLow);
-                        Priority(handle, true, rendering, ref c.gpuLow);
+                        Priority(handle, false, reading, ref c.ioLow, trace);
+                        Priority(handle, true, rendering, ref c.gpuLow, trace);
                         if (trace && (live.Count == 1 || reading || rendering || c.ioLow || c.gpuLow))
                             Console.Error.WriteLine("pid={0} io={1:F1}MiB/s gpu={2} ioLow={3} gpuLow={4}",
                                 pid, rate, measured ? percent + "%" : "unknown", c.ioLow, c.gpuLow);
@@ -308,8 +317,10 @@ internal static class Tact
                   catch (Win32Exception) { }
             }
             clients = live;
+            var prior = active;
             Mark(Heavy.IO, ioActive);
             Mark(Heavy.Gpu, gpuActive);
+            if (trace && prior != active) Console.Error.WriteLine("devices={0}", active);
         }
 
         // Amounts are in hundredths of machine CPU. Each seat also holds its
