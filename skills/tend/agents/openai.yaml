@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tend · 井然"
+  short_description: "接续跨会话工作，区分有效输入与历史材料，随任务更新经验和偏好。"
+  default_prompt: "使用 $tend 接着做上次的报告，沿用已确认的做法，换成这次的数据。"

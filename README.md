@@ -6,6 +6,8 @@
 
 ## Codex 技能
 
+**言能达意，行有分寸，事皆井然。**
+
 挑一个，把对应的两行话发给 Codex。第一行安装技能，第二行让它在合适的时候主动使用。只想按需调用，发第一行就行。
 
 ### [Articulate · 达意](skills/articulate/SKILL.md)
@@ -37,17 +39,19 @@
 
 **适用环境**　Windows x64、PowerShell 7 和 64 位 .NET Framework 编译器。[安装脚本](skills/tact/scripts/Install-LocalTask.ps1) 在本机编译 [LocalTask 源码](skills/tact/scripts/LocalTask.cs)，将调度器放到 Codex 主目录的 `scripts` 下。
 
-### [Orderly · 井然](skills/orderly/SKILL.md)
+### [Tend · 井然](skills/tend/SKILL.md)
 
-**上次的做法留下，上次的数据别带过来。**
+**让日常积累，自有条理。**
 
-“照上次的样子给乙做一份，这次只要合计。”井然会沿用合适的算法和版式，换成乙的资料。中途换了底表，接着用修订版算。下次给丙做明细，乙的数字和“只要合计”都留在乙那一单。
+> “照上次的样子给乙做一份，这次只要合计。以后给客户的明细都按月份分组。”
 
-有了新会话能读到的记录，换个对话也能接着做。进度跟着事项走，长期偏好在原处更新。只有当次会话信息时，会说明还缺什么。
+Tend 沿用上次的算法和版式，用乙的数据算合计。下次给丙做明细，它会记得按月分组。乙的数字和“只要合计”都留在乙那一单。
+
+中途换了底表，井然会在可写的事项记录里更新进度和材料入口。换个对话，只要还能读到这条记录，就知道该从哪份表接着做。
 
 ```text
-请帮我安装个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/orderly
-请把已安装的 orderly 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，已有同义规则就地更新，保留其他内容和工作区约定。
+请帮我安装个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tend
+请把已安装的 tend 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，已有同义规则就地更新，保留其他内容和工作区约定。
 ```
 
 ---
