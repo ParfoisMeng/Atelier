@@ -16,14 +16,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sh skills/tact/tests/test-tact.sh
 
   windows:
     runs-on: windows-latest
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install, upgrade and test with Windows PowerShell
         shell: powershell
         run: |

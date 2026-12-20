@@ -37,28 +37,28 @@
 
 **让 AI 干活，也懂点分寸。**
 
-分寸让多个 Codex 会话共用一个本机调度器。它根据电脑当前的负载调整各项任务能用的 CPU 份额，让同类重任务排队，给你手头的操作留出余量。
+分寸让同一台电脑上的多个 Codex 会话协调使用资源。它给前台操作留出 CPU 余量，让争用同一类资源的重任务排队。Windows、macOS 和 Linux 都可以用。
 
 **办公 · 渲染和测试赶在一起**
 
 > “宣传片还在渲染，产品动画也要出一版。代码改好了，测试能先跑吗？”
 
-两个渲染任务都标记为 `--gpu`，产品动画会等宣传片释放显卡名额。只用 CPU 的测试可以先跑，和正在渲染的任务共享 CPU 预算。
+两个渲染任务都标记为 `--gpu`，产品动画会等宣传片释放显卡名额。只用 CPU 的测试可以先跑，不用等两次渲染都结束。
 
 **生活 · 一边挑照片，一边批量处理**
 
 > “京都拍了一千多张照片，帮我批量生成缩略图。我想边看原图边挑几张做相册。”
 
-你打开原图、放大看细节时，分寸会根据电脑负载给批处理任务分配 CPU，给看图操作留出余量。电脑空闲时，缩略图生成任务就能用上更多 CPU。
+你放大原图看细节时，Windows 版会按负载调整批处理任务的 CPU 份额。macOS 和 Linux 版会降低批处理任务的优先级，让看图程序在繁忙时优先使用 CPU，空闲时后台仍可充分利用算力。
 
 大内存和磁盘读写密集的任务也能分别排队。调度范围限于通过 Tact 启动的任务，单个任务的内存、显存和读写带宽仍由相应工具控制。
 
 ```text
-请安装 Windows 个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tact 并按技能说明安装 Tact.exe，用一条轻量命令验证。
-请在全局 AGENTS.md 中合并这条偏好，保留其他内容。在 Windows 上启动本地重任务前，主动使用 tact。
+请帮我安装个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tact 根据当前系统按技能说明安装或更新调度器，再用一条轻量命令验证。
+请在全局 AGENTS.md 中合并这条偏好，保留其他内容。在 Windows、macOS 或 Linux 上启动本地重任务前，主动使用 tact。
 ```
 
-**适用环境**　Windows x64。[安装脚本](skills/tact/scripts/Install-Tact.ps1) 用 PowerShell 7 和 64 位 .NET Framework 编译器构建 [Tact.exe](skills/tact/scripts/Tact.cs)。直接调度普通 `.exe` 无需 PowerShell。运行 `npm.cmd` 等批处理时，启动环境需要能找到支持 [`-CommandWithArgs`](https://learn.microsoft.com/zh-cn/powershell/module/microsoft.powershell.core/about/about_pwsh?view=powershell-7.6) 的 `pwsh.exe`，推荐 7.5 或更高版本。
+**安装环境**　Windows x64 的[安装脚本](skills/tact/scripts/Install-Tact.ps1)可用系统自带的 Windows PowerShell 5.1 和 64 位 .NET Framework 编译器。macOS 和 Linux 用同一份[启动脚本](skills/tact/scripts/tact.sh)，无需编译。资源排队在 macOS 使用系统 zsh，在 Linux 使用 `flock`（util-linux）。三个平台均无需 PowerShell 7。
 
 ### [Tend · 井然](skills/tend/SKILL.md)
 

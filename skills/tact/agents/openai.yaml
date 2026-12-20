@@ -1,6 +1,6 @@
 interface:
   display_name: "Tact · 分寸"
-  short_description: "在 Windows 上跨会话分配 CPU，让同类重任务排队，给日常操作留出余量。"
-  default_prompt: "用 $tact 跑这组测试，和其他会话共享 CPU，给我正在做的事留点余量。"
+  short_description: "在 Windows、macOS 和 Linux 上协调重任务，让同类任务排队，给前台操作留出余量。"
+  default_prompt: "用 $tact 跑这组测试，给我正在做的事留点 CPU 余量。"
 policy:
   allow_implicit_invocation: true
