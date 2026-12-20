@@ -120,6 +120,59 @@ waiter=''
 grep -q done ran
 echo 'PASS memory pressure defers opaque commands until recovery'
 
+# Keep the real parsers and locks. Only the sensor inputs are fixtures.
+case "$(uname -s)" in
+    Darwin)
+        sed 's@/usr/sbin/ioreg .* 2>/dev/null@cat gpu.stats@' "$tact" >"$probe"
+        gpu_sample() { echo "\"Device Utilization %\"=$1}" >gpu.stats; }
+        ;;
+    Linux)
+        sed -e 's@/proc/pressure/io@io.stats@' -e 's@/sys/class/drm@drm@' \
+            -e 's/command -v nvidia-smi/false/' "$tact" >"$probe"
+        mkdir -p drm/card0/device
+        gpu_sample() { echo "$1" >drm/card0/device/gpu_busy_percent; }
+        echo 'some avg10=38.50 avg60=12.00' >io.stats
+        "$probe" --trace cp table saved 2>io.trace &
+        waiter=$!
+        wait_for 'disk busy' io.trace
+        [ ! -e saved ]
+        echo 'some avg10=1.00 avg60=12.00' >io.stats
+        wait "$waiter"
+        waiter=''
+        cmp table saved
+        echo 'PASS deferred copy under I/O pressure'
+        ;;
+esac
+gpu_sample 97
+printf '#!/bin/sh\necho started >"$1"\nexec sleep "$2"\n' >ffmpeg
+"$probe" --trace ./ffmpeg first 30 h264_qsv 2>gpu.trace &
+owner=$!
+wait_for 'GPU busy' gpu.trace
+[ ! -e first ]
+gpu_sample 12
+wait_for started first
+"$probe" --trace ./ffmpeg parallel 0 h264_qsv 2>parallel.trace &
+waiter=$!
+wait_for started parallel
+wait "$waiter"
+waiter=''
+grep -q started parallel
+grep -q waiting parallel.trace
+kill -0 "$owner"
+gpu_sample ''
+"$probe" --trace ./ffmpeg fallback 0 h264_qsv 2>fallback.trace &
+waiter=$!
+wait_for waiting fallback.trace
+grep -q 'load.gpu=unknown' fallback.trace
+[ ! -e fallback ]
+kill -TERM "$owner"
+wait "$owner" || :
+owner=''
+wait "$waiter"
+waiter=''
+grep -q started fallback
+echo 'PASS GPU pressure, low-load concurrency and missing counter fallback'
+
 # A saturated foreground group should yield CPU and reclaim its share after a peer exits.
 if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi
 "$tact" --trace sh -c '

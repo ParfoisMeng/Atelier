@@ -81,6 +81,8 @@ Start-Sleep -Seconds 30
     $leaf = Get-Process -Id ([int](Get-Content -LiteralPath (Join-Path $root 'leaf.pid')))
     $processes.Add($leaf)
     $b = Start-ProbeProcess (@('--trace', '--gpu') + $workers + 'second')
+    $reading = $b.StandardError.ReadLineAsync()
+    if (!$reading.Wait(6000) -or $reading.Result -notmatch '^load.Gpu=(unknown|[0-9]+%)$') { throw 'Missing GPU reading' }
     $line = $b.StandardError.ReadLineAsync()
     if (!$line.Wait(6000) -or $line.Result -ne 'waiting=Gpu') { throw 'Second launcher did not wait for GPU' }
     if ($child.HasExited -or $leaf.HasExited) { throw 'Test workers exited too early' }

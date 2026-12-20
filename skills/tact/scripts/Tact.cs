@@ -3,6 +3,8 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Management;
+using System.Collections.Generic;
 using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -120,33 +122,90 @@ internal static class Tact
             Release(offset);
             return false;
         }
-        // Only the heavy phase reserves a slot. Waiters hold neither slots nor CPU shares.
-        public bool Acquire(Heavy needed, bool trace) {
-            bool waiting = false;
-            int lowMs = 0;
+        // Windows reports per-process GPU counters. Sum clients of the same
+        // physical engine, then take the busiest engine, never the sum of engines.
+        static int Load(bool gpu) {
+            string query = gpu
+                ? "SELECT Name,UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"
+                : "SELECT Name,PercentIdleTime FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk";
+            int peak = -1;
+            try {
+                using (var search = new ManagementObjectSearcher(query)) {
+                    search.Options.Timeout = TimeSpan.FromSeconds(2);
+                    var engines = new Dictionary<string,int>();
+                    using (var rows = search.Get())
+                    foreach (ManagementObject row in rows) using (row) {
+                        string name = row["Name"] as string;
+                        if (name == null || name == "_Total") continue;
+                        object value = row[gpu ? "UtilizationPercentage" : "PercentIdleTime"];
+                        if (value == null || Convert.ToDouble(value) > 100) continue;
+                        int percent = Convert.ToInt32(value);
+                        if (gpu) {
+                            int pos = name.IndexOf("_luid_", StringComparison.Ordinal);
+                            if (pos < 0) continue;
+                            string key = name.Substring(pos);
+                            int used;
+                            engines.TryGetValue(key, out used);
+                            percent = engines[key] = Math.Min(100, used + percent);
+                        } else percent = 100 - percent;
+                        peak = Math.Max(peak, percent);
+                    }
+                }
+            } catch (ManagementException) { return -1; }
+              catch (UnauthorizedAccessException) { return -1; }
+              catch (COMException) { return -1; }
+            return peak;
+        }
+        static int Measure(Heavy kind, bool trace) {
+            int load = Load(kind == Heavy.Gpu);
+            if (trace) Console.Error.WriteLine("load.{0}={1}", kind, load < 0 ? "unknown" : load + "%");
+            return load;
+        }
+        // Wait without holding CPU shares or partial reservations.
+        public bool Acquire(Heavy needed, bool automatic, bool trace) {
+            bool waiting = false, wasLight = false;
+            var pressure = new Stopwatch();
             while (true) {
-                // Recheck after slot contention. Memory waiters must hold no slots.
                 var memory = ReadMemory();
-                if (Available(memory) < Reserve((int)(memory.physical >> 20))) {
-                    if (lowMs == 0) Console.Error.WriteLine("Tact: low memory, waiting up to 60s before starting.");
-                    if (lowMs >= 60000) return false;
+                string busy = null;
+                int load = -1;
+                if (Available(memory) < Reserve((int)(memory.physical >> 20))) busy = "low memory";
+                if (busy == null && (needed & Heavy.IO) != 0 && (load = Measure(Heavy.IO, trace)) >= 90)
+                    busy = "disk busy";
+                if (busy == null && (needed & Heavy.Gpu) != 0 && (load = Measure(Heavy.Gpu, trace)) >= 90)
+                    busy = "GPU busy";
+                if (busy != null) {
+                    if (!pressure.IsRunning) {
+                        Console.Error.WriteLine("Tact: {0}, waiting up to 60s before starting.", busy);
+                        pressure.Start();
+                    }
+                    if (pressure.ElapsedMilliseconds >= 60000) {
+                        Console.Error.WriteLine("Tact: {0}. Command not started.", busy);
+                        return false;
+                    }
+                    wasLight = false;
                     System.Threading.Thread.Sleep(SampleMs);
-                    lowMs += SampleMs;
                     continue;
                 }
-                lowMs = 0;
+                pressure.Reset();
                 if (needed == Heavy.None) return true;
-                int held = 0;
-                for (int bit = 1; bit <= (int)Heavy.IO; bit <<= 1) {
-                    if (((int)needed & bit) == 0) continue;
+
+                // Automatic jobs request one device only. Explicit flags and
+                // unknown or moderate load reserve both lanes of each device.
+                int mask = (int)needed, held = 0;
+                bool light = automatic && load >= 0 && load <= 25;
+                if (!light) mask |= (mask & (int)(Heavy.IO | Heavy.Gpu)) << 2;
+                for (int bit = 1; bit <= mask; bit <<= 1) {
+                    if ((mask & bit) == 0) continue;
                     if (!Take(End + bit)) break;
                     held |= bit;
                 }
-                if (held == (int)needed) {
+                if (held == mask || (light && wasLight && Take(End + (mask << 2)))) {
                     if (trace) Console.Error.WriteLine("acquired={0}", needed);
                     return true;
                 }
-                for (int bit = 1; bit <= (int)Heavy.IO; bit <<= 1)
+                wasLight = light;
+                for (int bit = 1; bit <= mask; bit <<= 1)
                     if ((held & bit) != 0) Release(End + bit);
                 // A nested launcher cannot wait for slots held by its own ancestors.
                 if (string.Equals(Environment.GetEnvironmentVariable(HeavyOwner),
@@ -331,7 +390,8 @@ internal static class Tact
             Console.Error.WriteLine("Usage: Tact.exe [--trace] [--ram] [--gpu] [--io] executable [arguments...]");
             return 2;
         }
-        if (needed == Heavy.None) needed = Detect(args, start);
+        bool automatic = needed == Heavy.None;
+        if (automatic) needed = Detect(args, start);
         // Only this launcher joins the new job. The calling shell stays outside.
         job = CreateJobObject(IntPtr.Zero, null);
         Check(job != IntPtr.Zero);
@@ -341,10 +401,7 @@ internal static class Tact
         };
         Check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)));
         using (var pool = new Pool()) {
-            if (!pool.Acquire(needed, trace)) {
-                Console.Error.WriteLine("Tact: memory still low. Command not started.");
-                return 75;
-            }
+            if (!pool.Acquire(needed, automatic, trace)) return 75;
             if (needed != Heavy.None)
                 Environment.SetEnvironmentVariable(HeavyOwner, typeof(Tact).Assembly.Location);
             return Launch(args, start, trace, pool);
