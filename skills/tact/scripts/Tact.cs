@@ -1,4 +1,4 @@
-// Build with the 64-bit .NET Framework csc.exe /optimize+ /platform:x64 LocalTask.cs
+// Build with the 64-bit .NET Framework csc.exe /optimize+ /platform:x64 Tact.cs
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
 
-internal static class LocalTask
+internal static class Tact
 {
     [StructLayout(LayoutKind.Sequential)]
     struct Accounting {
@@ -59,7 +59,7 @@ internal static class LocalTask
     // The launcher is a job member. Leave its sole, non-inheritable handle
     // open until process exit; closing it earlier would kill the launcher too.
     static IntPtr job;
-    const string HeavyOwner = "LOCALTASK_HEAVY_OWNER";
+    const string HeavyOwner = "TACT_HEAVY_OWNER";
     static void Check(bool ok) {
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
@@ -93,7 +93,7 @@ internal static class LocalTask
     // The empty file is opened read-only. Windows releases all leases on exit.
     sealed class Pool : IDisposable {
         const int Seats = 64, Stride = 101, FirstUnit = (Seats + 1) * Stride, End = FirstUnit + 18;
-        readonly FileStream file = File.OpenRead(Path.ChangeExtension(typeof(LocalTask).Assembly.Location, ".pool"));
+        readonly FileStream file = File.OpenRead(Path.ChangeExtension(typeof(Tact).Assembly.Location, ".pool"));
         [DllImport(K, SetLastError=true)] static extern bool LockFile(SafeFileHandle file, int offset, int high, int length, int upper);
         [DllImport(K, SetLastError=true)] static extern bool UnlockFile(SafeFileHandle file, int offset, int high, int length, int upper);
         int seat, used, budget, previous, older;
@@ -132,8 +132,8 @@ internal static class LocalTask
                     if ((held & bit) != 0) Release(End + bit);
                 // A nested launcher cannot wait for slots held by its own ancestors.
                 if (string.Equals(Environment.GetEnvironmentVariable(HeavyOwner),
-                        typeof(LocalTask).Assembly.Location, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Nested LocalTask resource wait: put all heavy flags on the outer launcher.");
+                        typeof(Tact).Assembly.Location, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Nested Tact resource wait: put all heavy flags on the outer launcher.");
                 if (trace && !waiting) Console.Error.WriteLine("waiting={0}", needed);
                 waiting = true;
                 System.Threading.Thread.Sleep(SampleMs);
@@ -273,7 +273,7 @@ internal static class LocalTask
             start++;
         }
         if (args.Length <= start) {
-            Console.Error.WriteLine("Usage: LocalTask.exe [--trace] [--ram] [--gpu] [--io] executable [arguments...]");
+            Console.Error.WriteLine("Usage: Tact.exe [--trace] [--ram] [--gpu] [--io] executable [arguments...]");
             return 2;
         }
         // Only this launcher joins the new job. The calling shell stays outside.
@@ -287,7 +287,7 @@ internal static class LocalTask
         using (var pool = new Pool()) {
             pool.Acquire(needed, trace);
             if (needed != Heavy.None)
-                Environment.SetEnvironmentVariable(HeavyOwner, typeof(LocalTask).Assembly.Location);
+                Environment.SetEnvironmentVariable(HeavyOwner, typeof(Tact).Assembly.Location);
             return Launch(args, start, trace, pool);
         }
     }
@@ -314,7 +314,7 @@ internal static class LocalTask
                 return Watch(child, trace, pool, before, cap);
             } catch (Exception e) {
                 // Stop the job while this process still owns the resource locks.
-                try { Console.Error.WriteLine("LocalTask: " + e.Message); }
+                try { Console.Error.WriteLine("Tact: " + e.Message); }
                 finally { Check(TerminateJobObject(job, 1)); }
                 return 1;
             }
@@ -342,6 +342,6 @@ internal static class LocalTask
     }
     static int Main(string[] args) {
         try { return Run(args); }
-        catch (Exception e) { Console.Error.WriteLine("LocalTask: " + e.Message); return 1; }
+        catch (Exception e) { Console.Error.WriteLine("Tact: " + e.Message); return 1; }
     }
 }

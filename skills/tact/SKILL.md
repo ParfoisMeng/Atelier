@@ -1,6 +1,6 @@
 ---
 name: tact
-description: 在 Windows 执行本地重任务前主动使用，包括测试与模拟、编译构建、批量处理、渲染、转码和浏览器验收。通过 LocalTask 跨 Codex 会话共享 CPU，协调大内存、GPU 和磁盘 I/O 密集任务。也用于排查这类任务引起的卡顿和等待。轻量查询、交互程序和常驻服务保持原调度。
+description: 在 Windows 上启动重任务前使用 Tact.exe，跨会话动态分配 CPU，按需让大内存、GPU 或磁盘密集任务排队。适用于测试、模拟、编译、批量处理、渲染、转码、浏览器验收及排查卡顿或等待。轻量查询、交互程序和常驻服务保持原调度。
 ---
 
 # Tact · 分寸
@@ -9,12 +9,12 @@ description: 在 Windows 执行本地重任务前主动使用，包括测试与�
 
 ```powershell
 $codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-$task = Join-Path $codexDir 'scripts\LocalTask.exe'
+$tact = Join-Path $codexDir 'scripts\Tact.exe'
 ```
 
 ## 按任务选择资源
 
-普通自测和计算直接用 `& $task` 启动。根据实际工作量选择重负载参数，放在程序名前，可以组合。
+普通自测和计算直接用 `& $tact` 启动。根据实际工作量选择重负载参数，放在程序名前，可以组合。
 
 | 参数 | 适用情形 |
 | --- | --- |
@@ -23,11 +23,13 @@ $task = Join-Path $codexDir 'scripts\LocalTask.exe'
 | `--io` | 大目录复制、批量解压、持续大文件读写。只读几个文件无需占用此名额 |
 
 ```powershell
-& $task node --test 'tests/*.test.mjs'
-& $task npm.cmd run build
-& $task --ram --io python.exe merge_tables.py
-& $task --gpu pwsh -NoProfile -File .\render.ps1
+& $tact node --test 'tests/*.test.mjs'
+& $tact npm.cmd run build
+& $tact --ram --io python.exe merge_tables.py
+& $tact --gpu pwsh -NoProfile -File .\render.ps1
 ```
+
+两个会话都用 `--gpu` 渲染时，后一个等前一个释放名额。只用 CPU 的单元测试不加 `--gpu`，可以同时运行。
 
 使用真实可执行文件，npm、npx 分别写作 `npm.cmd`、`npx.cmd`。保留参数、输入输出和退出码。把所需资源参数合并在最外层命令上。外层已占用重负载名额时，如果嵌套调用同一调度器还需等待名额，内层会报错退出，避免互相等待。
 
@@ -38,11 +40,13 @@ $task = Join-Path $codexDir 'scripts\LocalTask.exe'
 
 ## 查看调度
 
-在 `$task` 后、程序名前加 `--trace` 查看标准错误。等待和放行分别显示 `waiting` 和 `acquired`。运行中关注总预算 `pool`、任务数 `tasks`、本任务上限 `cap`、实际占用 `task` 和内存余量 `headroom`。仅在排查外部负载时按需查看 Argus。
+在 `$tact` 后、程序名前加 `--trace` 查看标准错误。等待和放行分别显示 `waiting` 和 `acquired`。运行中关注总预算 `pool`、任务数 `tasks`、本任务上限 `cap`、实际占用 `task` 和内存余量 `headroom`。仅在排查外部负载时按需查看 Argus。
 
 ## 安装和升级
 
-共享运行目录为当前 Codex 主目录下的 `scripts`。在技能目录用 PowerShell 7 运行 [安装脚本](scripts/Install-LocalTask.ps1)。脚本用 Windows 自带的 64 位 .NET Framework 编译器构建 [源码](scripts/LocalTask.cs)。
+共享运行目录为当前 Codex 主目录下的 `scripts`。在技能目录用 PowerShell 7 运行 [安装脚本](scripts/Install-Tact.ps1)。脚本用 Windows 自带的 64 位 .NET Framework 编译器构建 [源码](scripts/Tact.cs)。
 
-- 首次使用缺少 `LocalTask.exe` 或 `LocalTask.pool` 时运行 `& .\scripts\Install-LocalTask.ps1`。
-- 更新技能中的调度器源码后，在没有本版本任务运行时执行 `& .\scripts\Install-LocalTask.ps1 -Update`。普通任务复用已安装的调度器。
+- 直接调度普通 `.exe` 无需启动 PowerShell。`.cmd` 和 `.bat`（包括 `npm.cmd`）会调用 `pwsh.exe -CommandWithArgs`。确保当前环境能找到支持该参数的 `pwsh.exe`，推荐 7.5 及以上。只有 Windows PowerShell 5.1 时无法运行本安装脚本。
+- 从旧版升级时，先等旧调度器的任务结束，再将各会话切换到 `Tact.exe`，避免同时使用两套独立资源池。
+- 首次使用缺少 `Tact.exe` 或 `Tact.pool` 时运行 `& .\scripts\Install-Tact.ps1`。
+- 更新技能中的调度器源码后，在没有本版本任务运行时执行 `& .\scripts\Install-Tact.ps1 -Update`。普通任务复用已安装的调度器。

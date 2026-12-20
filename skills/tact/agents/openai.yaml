@@ -1,6 +1,6 @@
 interface:
   display_name: "Tact · 分寸"
-  short_description: "跨会话按需分配 CPU，协调高内存、GPU 和磁盘 I/O 任务。"
-  default_prompt: "使用 $tact 运行本地任务，按需分配资源并保持桌面流畅。"
+  short_description: "在 Windows 上跨会话分配 CPU，让同类重任务排队，给日常操作留出余量。"
+  default_prompt: "用 $tact 跑这组测试，和其他会话共享 CPU，给我正在做的事留点余量。"
 policy:
   allow_implicit_invocation: true

@@ -1,12 +1,12 @@
 #requires -Version 7.2
 # Windows x64. Resource flags use an isolated pool. Workers only sleep or write markers.
 [CmdletBinding()]
-param([string]$Source = (Join-Path $PSScriptRoot '../scripts/LocalTask.cs'))
+param([string]$Source = (Join-Path $PSScriptRoot '../scripts/Tact.cs'))
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $pwsh = Join-Path $PSHOME 'pwsh.exe'
-$root = Join-Path ([IO.Path]::GetTempPath()) ('LocalTask-test-' + [guid]::NewGuid().ToString('N'))
-$exe = Join-Path $root 'LocalTask.exe'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('Tact-test-' + [guid]::NewGuid().ToString('N'))
+$exe = Join-Path $root 'Tact.exe'
 $worker = Join-Path $root 'worker.ps1'
 $workers = @($pwsh, '-NoProfile', '-NonInteractive', '-File', $worker)
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
@@ -41,12 +41,12 @@ function Wait-ProbeFile([string]$name, $proc) {
 
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
-    New-Item -ItemType File -Path (Join-Path $root 'LocalTask.pool') | Out-Null
+    New-Item -ItemType File -Path (Join-Path $root 'Tact.pool') | Out-Null
     $cc = @('/nologo', '/optimize+', '/platform:x64', "/out:$exe", (Resolve-Path -LiteralPath $Source).Path)
     $homeDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-    $installed = Join-Path $homeDir 'scripts/LocalTask.exe'
+    $installed = Join-Path $homeDir 'scripts/Tact.exe'
     if (Test-Path -LiteralPath $installed) { & $installed $compiler @cc } else { & $compiler @cc }
-    if ($LASTEXITCODE) { throw 'Could not build LocalTask' }
+    if ($LASTEXITCODE) { throw 'Could not build Tact' }
 
     @'
 param($mode)
@@ -92,7 +92,7 @@ Start-Sleep -Seconds 30
 
     $nested = Start-ProbeProcess @('--gpu', $exe, '--ram', '--gpu', $pwsh, '-NoProfile', '-Command', 'exit 0')
     Assert-Exit $nested 1
-    if ($nested.StandardError.ReadToEnd() -notmatch 'Nested LocalTask') { throw 'Missing nested wait diagnostic' }
+    if ($nested.StandardError.ReadToEnd() -notmatch 'Nested Tact') { throw 'Missing nested wait diagnostic' }
     'PASS nested resource wait'
 
     $flags = @('--ram', '--gpu', '--io')
@@ -113,7 +113,7 @@ Start-Sleep -Seconds 30
         if (!$proc.HasExited) { $proc.Kill(); [void]$proc.WaitForExit(5000) }
         $proc.Dispose()
     }
-    if ((Resolve-Path -LiteralPath $root).Path -eq $root -and (Split-Path $root -Leaf) -match '^LocalTask-test-[a-f0-9]{32}$') {
+    if ((Resolve-Path -LiteralPath $root).Path -eq $root -and (Split-Path $root -Leaf) -match '^Tact-test-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $root -Force -Recurse
     }
 }
