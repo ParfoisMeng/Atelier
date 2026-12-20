@@ -74,7 +74,7 @@ echo 'PASS nested request and combined resource reuse'
 if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi
 "$tact" --trace sh -c '
     for i in $(seq 1 "$1"); do
-        perl -e "alarm 24; 1 while 1" &
+        perl -e "alarm 32; 1 while 1" &
     done
     wait
 ' sh "$cores" </dev/null 2>cpu.trace &
@@ -87,21 +87,20 @@ sleep 4.5
 kill -TERM "$waiter"
 wait "$waiter" || :
 waiter=''
+# A raised cap affects the next sample. Allow several cycles on a busy host.
 n=0
-until awk '/tasks=2 / { shared=1 } /tasks=1 / && shared { rounds++ }
-    END { exit !(rounds >= 2) }' cpu.trace; do
+until awk -F '[= %]+' '
+    $2 == 2 && $6 > 0 && $6 <= 42.5 && $10 < 100 { busy=1 }
+    $2 == 2 && busy && $8 < 65 { yielded=1; shared=$8 }
+    $2 == 1 && yielded && $6 == $4 { rounds++; actual=$8; target=$6 }
+    END { exit !(rounds >= 2 && (actual > shared || target <= shared)) }' cpu.trace; do
     n=$((n+1))
-    if [ "$n" -ge 100 ]; then cat cpu.trace; exit 1; fi
-    sleep 0.1
+    if [ "$n" -ge 24 ]; then cat cpu.trace; exit 1; fi
+    sleep 0.5
 done
 kill -TERM "$owner"
 wait "$owner" || :
 owner=''
 cat cpu.trace
-awk -F '[= %]+' '
-    $2 == 2 && $6 > 0 && $6 <= 42.5 && $10 < 100 { busy=1 }
-    $2 == 2 && busy && $8 < 65 { yielded=1; shared=$8 }
-    $2 == 1 && yielded && $6 == $4 { recovered=1; actual=$8; target=$6 }
-    END { exit !(recovered && (actual > shared || target <= shared)) }' cpu.trace
 test -z "$(find "$CODEX_HOME/tact" -name 'cpu.*' -print)"
 echo 'PASS adaptive CPU share, process group cancellation and recovery'
