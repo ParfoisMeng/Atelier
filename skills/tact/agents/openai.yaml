@@ -1,6 +1,6 @@
 interface:
-  display_name: "本机负载管理"
+  display_name: "Tact · 分寸"
   short_description: "跨会话按需分配 CPU，协调高内存、GPU 和磁盘 I/O 任务。"
-  default_prompt: "使用 $manage-local-load 运行本地任务，按需分配资源并保持桌面流畅。"
+  default_prompt: "使用 $tact 运行本地任务，按需分配资源并保持桌面流畅。"
 policy:
   allow_implicit_invocation: true

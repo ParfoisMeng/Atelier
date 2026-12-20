@@ -8,7 +8,9 @@
 
 挑一个，把对应的两行话发给 Codex。第一行安装技能，第二行让它在合适的时候主动使用。只想按需调用，发第一行就行。
 
-### [精准表达 · articulate](skills/articulate/SKILL.md)
+### [Articulate · 达意](skills/articulate/SKILL.md)
+
+**把心中所想，说到点上。**
 
 有时知道自己想做什么，却不知道专业上叫什么。Articulate 会点出这个概念，用一句白话解释它和眼前这件事的关系。也可以让它把口头需求整理成能直接发给同事的话。
 
@@ -17,21 +19,23 @@
 
 ```text
 请帮我安装个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/articulate
-请保留全局 AGENTS.md 的现有内容，补充一条偏好：当我的描述有贴切的专业说法时，主动使用 articulate，用一句白话解释它和当前问题的关系，然后继续原任务。
+请在全局 AGENTS.md 中补充以下偏好并保留原有内容。当我的描述有贴切的专业说法时，请主动使用 articulate，用一句白话解释它和当前问题的关系，然后继续原任务。
 ```
 
-### [本机负载管理 · manage-local-load](skills/manage-local-load/SKILL.md)
+### [Tact · 分寸](skills/tact/SKILL.md)
 
-在 Windows 上开几个 Codex 会话同时跑构建、测试或渲染，电脑容易卡。LocalTask 会根据机器负载给它启动的任务分配 CPU，并让标记为同一类重负载的任务排队。
+**让 AI 干活，也懂点分寸。**
+
+在 Windows 上开几个 Codex 会话同时跑构建、测试或渲染，电脑容易卡。Tact 会用本机调度器 LocalTask 启动任务，按机器负载分配 CPU，让标记为同一类重负载的任务排队。
 
 比如，两个会话都要用 GPU 渲染，后一个会等前一个释放 GPU 名额。大内存和磁盘读写密集型任务也可以这样安排。单个任务能用多少内存、显存和读写带宽，仍由各自的工具控制。
 
 ```text
-请安装这个 Windows 个人技能，并按技能说明用 PowerShell 7 安装 LocalTask，运行一条轻量命令验证。技能地址 https://github.com/ParfoisMeng/Atelier/tree/main/skills/manage-local-load
-请保留全局 AGENTS.md 的现有内容，补充一条偏好：在 Windows 上启动本地重任务前，主动使用 manage-local-load。
+请安装这个 Windows 个人技能，并按技能说明用 PowerShell 7 安装 LocalTask，运行一条轻量命令验证。技能地址 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tact
+请在全局 AGENTS.md 中补充以下偏好并保留原有内容。在 Windows 上启动本地重任务前，请主动使用 tact。
 ```
 
-**适用环境**　Windows x64、PowerShell 7 和 64 位 .NET Framework 编译器。[安装脚本](skills/manage-local-load/scripts/Install-LocalTask.ps1) 在本机编译 [LocalTask 源码](skills/manage-local-load/scripts/LocalTask.cs)，将调度器放到 Codex 主目录的 `scripts` 下。
+**适用环境**　Windows x64、PowerShell 7 和 64 位 .NET Framework 编译器。[安装脚本](skills/tact/scripts/Install-LocalTask.ps1) 在本机编译 [LocalTask 源码](skills/tact/scripts/LocalTask.cs)，将调度器放到 Codex 主目录的 `scripts` 下。
 
 ---
 
