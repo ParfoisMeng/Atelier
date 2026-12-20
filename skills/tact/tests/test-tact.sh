@@ -17,6 +17,8 @@ cd "$tmp"
 grep -q 'cpu=nice' plain
 install -m 644 "$src/tact-cpu.pl" "$CODEX_HOME/scripts/tact-cpu.pl"
 perl -c "$src/tact-cpu.pl"
+"$tact" --nice-only --trace --io true 2>timed
+grep -q cpu=nice timed
 
 "$tact" sh -c '[ "$#" -eq 3 ] && [ "$1" = "two words" ] && [ "$2" = "" ] && [ "$3" = "a&b" ]' sh 'two words' '' 'a&b'
 rc=0
@@ -81,6 +83,7 @@ wait_for 'tasks=1 ' cpu.trace
 "$tact" --trace sleep 30 </dev/null 2>peer.trace &
 waiter=$!
 wait_for 'tasks=2 ' cpu.trace
+sleep 2.5
 kill -TERM "$waiter"
 wait "$waiter" || :
 waiter=''
@@ -94,8 +97,10 @@ kill -TERM "$owner"
 wait "$owner" || :
 owner=''
 cat cpu.trace
-awk '/tasks=2 / { if ($3 != "cap=0.0%" && $5 != "duty=100.0%") busy=1 }
-     /tasks=1 / && busy { recovered=1 }
-     END { exit !recovered }' cpu.trace
+awk -F '[= %]+' '
+    $2 == 2 && $6 > 0 && $6 <= 42.5 && $10 < 100 { busy=1 }
+    $2 == 2 && busy && $8 < 70 { yielded=1 }
+    $2 == 1 && busy && $6 == $4 { recovered=1 }
+    END { exit !(yielded && recovered) }' cpu.trace
 test -z "$(find "$CODEX_HOME/tact" -name 'cpu.*' -print)"
 echo 'PASS adaptive CPU share, process group cancellation and recovery'

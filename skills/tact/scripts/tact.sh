@@ -7,10 +7,11 @@ fi
 if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
 set -eu
 
-trace=0 ram=0 gpu=0 io=0
+trace=0 adaptive=1 ram=0 gpu=0 io=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --trace) trace=1 ;;
+        --nice-only) adaptive=0 ;;
         --ram) ram=1 ;;
         --gpu) gpu=1 ;;
         --io) io=1 ;;
@@ -21,7 +22,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$#" -eq 0 ]; then
-    echo "Usage: tact [--trace] [--ram] [--gpu] [--io] command [arguments...]" >&2
+    echo "Usage: tact [--trace] [--nice-only] [--ram] [--gpu] [--io] command [arguments...]" >&2
     exit 2
 fi
 
@@ -33,9 +34,9 @@ pool=${CODEX_HOME:-"$HOME/.codex"}/tact
 run_task() {
     helper=$(dirname "$0")/tact-cpu.pl
     # Terminal readers need to stay in their original foreground group.
-    if [ ! -t 0 ] && [ -z "${TACT_CPU_OWNER:-}" ] && [ -r "$helper" ] &&
+    if [ "$adaptive" = 1 ] && [ ! -t 0 ] && [ -z "${TACT_CPU_OWNER:-}" ] && [ -r "$helper" ] &&
        command -v perl >/dev/null 2>&1 &&
-       perl -MPOSIX -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -MList::Util -e 1 2>/dev/null &&
+       perl -MPOSIX -MFcntl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -MList::Util -e 1 2>/dev/null &&
        mkdir -p "$pool"; then
         exec nice -n 10 perl "$helper" "$trace" "$pool" "$@"
     fi

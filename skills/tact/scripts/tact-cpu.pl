@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use POSIX qw(setpgid WNOHANG);
+use Fcntl qw(LOCK_EX LOCK_NB);
 use Time::HiRes qw(sleep clock_gettime CLOCK_MONOTONIC);
 use List::Util qw(min max sum);
 
@@ -56,7 +57,7 @@ if (!$worker) {
 setpgid($worker, $worker);
 my $slot = "$pool/cpu.$worker";
 open my $seat, '>', $slot or die "Tact: $slot: $!\n";
-flock($seat, 2) or die "Tact: $slot: $!\n";
+flock($seat, LOCK_EX) or die "Tact: $slot: $!\n";
 
 # List only active groups in this Codex home. A crash releases the seat lock.
 sub members {
@@ -66,7 +67,7 @@ sub members {
         next unless $name =~ /^cpu\.(\d+)$/ && $1 != $worker;
         my $group = $1;
         open my $f, '<', "$pool/$name" or next;
-        if (flock($f, 2 | 4)) { unlink "$pool/$name" }
+        if (flock($f, LOCK_EX | LOCK_NB)) { unlink "$pool/$name" }
         else { $active{$group} = 1 }
     }
     return %active;
@@ -80,20 +81,20 @@ sub adjust {
     my ($mine, $managed, $total) = (0, 0, 0);
     while (my ($pid, $entry) = each %{$current->[2]}) {
         my ($group, $time) = @$entry;
-        my $old = $previous->[2]{$pid} or next;
-        my $used = max(0, $time - $old->[1]) / $scale;
+        my $old = $previous->[2]{$pid};
+        my $used = max(0, $time - ($old ? $old->[1] : 0)) / $scale;
         $total += $used;
         $managed += $used if $active{$group};
         $mine += $used if $group == $worker;
     }
     $total = ($current->[1] - $previous->[1]) / $scale unless $mac;
     $previous = $current;
-    my $pool = max(0.10, 0.85 - max(0, $total - $managed));
+    my $budget = max(0.10, 0.85 - max(0, $total - $managed));
     my $count = scalar keys %active;
-    my $cap = $pool / $count;
+    my $cap = $budget / $count;
     my $next = $mine > 0 ? min(1, max(0.05, $duty * $cap / $mine)) : 1;
     printf STDERR "tasks=%d pool=%.1f%% cap=%.1f%% task=%.1f%% duty=%.1f%%\n",
-        $count, 100*$pool, 100*$cap, 100*$mine, 100*$next if $trace;
+        $count, 100*$budget, 100*$cap, 100*$mine, 100*$next if $trace;
     return $next;
 }
 
@@ -134,7 +135,9 @@ while (waitpid($worker, WNOHANG) == 0) {
     }
     if (!$ending && $duty < 0.99 && ($guard || start_guard())) {
         kill 'STOP', -$worker;
-        sleep(0.20 * (1 - $duty));
+        # The stop itself can wake sleep with SIGCHLD on Linux.
+        my $resume = now() + 0.20 * (1 - $duty);
+        while (!$ending && (my $left = $resume - now()) > 0) { sleep($left) }
         kill 'CONT', -$worker;
         sleep(0.20 * $duty);
     } else {
