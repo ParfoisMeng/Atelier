@@ -1,3 +1,4 @@
+#requires -Version 5.1
 # Install a single scheduler for all projects under this Codex home.
 param([switch]$Update)
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,7 @@ if (!(Test-Path -LiteralPath $bin)) {
 }
 if ($Update -or !(Test-Path -LiteralPath $exe)) {
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (!(Test-Path -LiteralPath $compiler)) { throw "Missing 64-bit .NET Framework compiler: $compiler" }
     $next = Join-Path $bin 'Tact.next.exe'
     $build = @('/nologo', '/optimize+', '/platform:x64', "/out:$next", (Join-Path $PSScriptRoot 'Tact.cs'))
     if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath $pool)) {
@@ -19,7 +21,11 @@ if ($Update -or !(Test-Path -LiteralPath $exe)) {
         & $compiler @build
     }
     if ($LASTEXITCODE) { throw "Tact build failed ($LASTEXITCODE)" }
-    [IO.File]::Move($next, $exe, $true)
+    if (Test-Path -LiteralPath $exe) {
+        [IO.File]::Replace($next, $exe, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move($next, $exe)
+    }
 }
 if (!(Test-Path -LiteralPath $pool)) {
     New-Item -ItemType File -Path $pool | Out-Null

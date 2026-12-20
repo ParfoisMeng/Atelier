@@ -1,0 +1,104 @@
+#!/bin/sh
+# Keep the caller's working directory, argument boundaries, signals and exit code.
+platform=$(uname -s)
+if [ "$platform" = Darwin ] && [ -z "${ZSH_VERSION:-}" ]; then
+    exec /bin/zsh -f "$0" "$@"
+fi
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+set -eu
+
+trace=0 ram=0 gpu=0 io=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --trace) trace=1 ;;
+        --ram) ram=1 ;;
+        --gpu) gpu=1 ;;
+        --io) io=1 ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+    shift
+done
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: tact [--trace] [--ram] [--gpu] [--io] command [arguments...]" >&2
+    exit 2
+fi
+
+log() {
+    if [ "$trace" = 1 ]; then printf '%s\n' "$1" >&2; fi
+}
+
+if [ "$ram$gpu$io" = 000 ]; then
+    log 'nice=+10'
+    exec nice -n 10 "$@"
+fi
+
+pool=${CODEX_HOME:-"$HOME/.codex"}/tact
+mkdir -p "$pool"
+case "$platform" in
+    Darwin)
+        # macOS provides advisory locks through the system zsh.
+        zmodload zsh/system
+        ;;
+    Linux)
+        if ! command -v flock >/dev/null 2>&1; then
+            echo "Tact: resource flags need flock (util-linux)." >&2
+            exit 1
+        fi
+        ;;
+    *) echo 'Tact: expected macOS or Linux.' >&2; exit 1 ;;
+esac
+
+# Try a whole set without sleeping on a partial allocation.
+take() {
+    slot=$pool/$1.lock
+    if [ "$platform" = Darwin ]; then
+        : >> "$slot"
+        if zsystem flock -t 0 -e -f fd "$slot"; then
+            held="$held $fd"
+            return 0
+        else
+            rc=$?
+            [ "$rc" -eq 2 ] || exit "$rc"
+        fi
+    else
+        case "$2" in
+            7) exec 7>>"$slot" ;;
+            8) exec 8>>"$slot" ;;
+            9) exec 9>>"$slot" ;;
+        esac
+        if flock -n "$2"; then return 0; else
+            rc=$?
+            [ "$rc" -eq 1 ] || exit "$rc"
+        fi
+    fi
+    return 1
+}
+
+acquire() {
+    if [ "$ram" = 1 ]; then take ram 7 || return 1; fi
+    if [ "$gpu" = 1 ]; then take gpu 8 || return 1; fi
+    if [ "$io" = 1 ]; then take io 9 || return 1; fi
+    return 0
+}
+
+held='' waiting=0
+until acquire; do
+    if [ "$platform" = Darwin ]; then
+        for fd in $held; do zsystem flock -u "$fd"; done
+        held=''
+    else
+        exec 7>&- 8>&- 9>&-
+    fi
+    if [ "${TACT_HEAVY_OWNER:-}" = "$pool" ]; then
+        echo 'Tact: nested resource wait. Put all flags on the outer command.' >&2
+        exit 1
+    fi
+    if [ "$waiting" = 0 ]; then log "waiting=$slot"; waiting=1; fi
+    sleep 1
+done
+
+export TACT_HEAVY_OWNER="$pool"
+log "acquired ram=$ram gpu=$gpu io=$io nice=+10"
+exec nice -n 10 "$@"

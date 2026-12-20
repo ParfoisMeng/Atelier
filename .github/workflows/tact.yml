@@ -1,0 +1,34 @@
+name: Tact
+on:
+  push:
+    paths: ['skills/tact/**', '.github/workflows/tact.yml']
+  pull_request:
+    paths: ['skills/tact/**', '.github/workflows/tact.yml']
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh skills/tact/tests/test-tact.sh
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, upgrade and test with Windows PowerShell
+        shell: powershell
+        run: |
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'Tact home'
+          $env:PATH = "$env:WINDIR\System32;$PSHOME"
+          & .\skills\tact\scripts\Install-Tact.ps1
+          & .\skills\tact\scripts\Install-Tact.ps1 -Update
+          & .\skills\tact\tests\Test-Tact.ps1

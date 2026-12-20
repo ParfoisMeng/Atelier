@@ -1,14 +1,15 @@
-#requires -Version 7.2
+#requires -Version 5.1
 # Windows x64. Resource flags use an isolated pool. Workers only sleep or write markers.
 [CmdletBinding()]
-param([string]$Source = (Join-Path $PSScriptRoot '../scripts/Tact.cs'))
+param([string]$Source)
 $ErrorActionPreference = 'Stop'
+if (!$Source) { $Source = Join-Path $PSScriptRoot '../scripts/Tact.cs' }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$pwsh = Join-Path $PSHOME 'pwsh.exe'
-$root = Join-Path ([IO.Path]::GetTempPath()) ('Tact-test-' + [guid]::NewGuid().ToString('N'))
+$shell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('Tact test-' + [guid]::NewGuid().ToString('N'))
 $exe = Join-Path $root 'Tact.exe'
 $worker = Join-Path $root 'worker.ps1'
-$workers = @($pwsh, '-NoProfile', '-NonInteractive', '-File', $worker)
+$workers = @($shell, '-NoProfile', '-NonInteractive', '-File', $worker)
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
 
 function Start-ProbeProcess([string[]]$arguments) {
@@ -17,7 +18,9 @@ function Start-ProbeProcess([string[]]$arguments) {
     $si.CreateNoWindow = $true
     $si.WorkingDirectory = $root
     $si.RedirectStandardError = $true
-    foreach ($word in $arguments) { $si.ArgumentList.Add($word) }
+    # The test words contain no embedded quotes or trailing backslashes.
+    $si.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $si.EnvironmentVariables['PATH'] = "$root;$env:WINDIR\System32"
     $proc = [Diagnostics.Process]::Start($si)
     $processes.Add($proc)
     return $proc
@@ -60,12 +63,12 @@ if ($mode -eq 'leaf') {
 }
 if ($mode -eq 'finish') { Start-Sleep -Milliseconds 1200; Set-Content leaf.finished 1; exit 0 }
 Set-Content parent.pid $PID
-$si = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+$si = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
 $si.UseShellExecute = $false
 $si.CreateNoWindow = $true
 $si.WorkingDirectory = $PWD.Path
 $action = if ($mode -eq 'normal') { 'finish' } else { 'leaf' }
-foreach ($word in @('-NoProfile','-NonInteractive','-File',$PSCommandPath,$action)) { $si.ArgumentList.Add($word) }
+$si.Arguments = '-NoProfile -NonInteractive -File "' + $PSCommandPath + '" ' + $action
 [void][Diagnostics.Process]::Start($si)
 if ($mode -eq 'normal') { exit 7 }
 Start-Sleep -Seconds 30
@@ -90,7 +93,7 @@ Start-Sleep -Seconds 30
     Assert-Exit $b 0
     'PASS launcher termination, descendants and GPU slot reuse'
 
-    $nested = Start-ProbeProcess @('--gpu', $exe, '--ram', '--gpu', $pwsh, '-NoProfile', '-Command', 'exit 0')
+    $nested = Start-ProbeProcess @('--gpu', $exe, '--ram', '--gpu', $shell, '-NoProfile', '-Command', 'exit 0')
     Assert-Exit $nested 1
     if ($nested.StandardError.ReadToEnd() -notmatch 'Nested Tact') { throw 'Missing nested wait diagnostic' }
     'PASS nested resource wait'
@@ -104,16 +107,28 @@ Start-Sleep -Seconds 30
     'PASS launch failure, combined slot reuse, grandchild completion and exit code'
 
     $batch = Join-Path $root 'test command.cmd'
-    Assert-Exit (Start-ProbeProcess @($batch)) 1
+    $absent = Start-ProbeProcess @($batch)
+    if (!$absent.WaitForExit(5000) -or $absent.ExitCode -eq 0) { throw 'Missing batch command did not fail' }
     Set-Content -LiteralPath $batch -Value '@exit /b %1' -Encoding ascii
     Assert-Exit (Start-ProbeProcess @($batch, '13')) 13
-    'PASS missing batch command and batch exit code'
+    $probe = Join-Path $root 'probe.bat'
+    Set-Content -LiteralPath $probe -Encoding ascii -Value @(
+        '@echo off',
+        'if not "%~1"=="two words" exit /b 21',
+        'if not "%~2"=="A&B" exit /b 22',
+        'if not "%~3"=="%%PATH%%" exit /b 23',
+        'if not "%~4"=="" exit /b 24',
+        'if not "%~5"=="end!" exit /b 25',
+        'exit /b 0'
+    )
+    Assert-Exit (Start-ProbeProcess @('probe.bat', 'two words', 'A&B', '%PATH%', '', 'end!')) 0
+    'PASS batch lookup, arguments and exit codes without PowerShell 7'
 } finally {
     foreach ($proc in $processes) {
         if (!$proc.HasExited) { $proc.Kill(); [void]$proc.WaitForExit(5000) }
         $proc.Dispose()
     }
-    if ((Resolve-Path -LiteralPath $root).Path -eq $root -and (Split-Path $root -Leaf) -match '^Tact-test-[a-f0-9]{32}$') {
+    if ((Resolve-Path -LiteralPath $root).Path -eq $root -and (Split-Path $root -Leaf) -match '^Tact test-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $root -Force -Recurse
     }
 }

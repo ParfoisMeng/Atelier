@@ -259,6 +259,25 @@ internal static class Tact
         }
         return b.Append('\\', slashes * 2).Append('"').ToString();
     }
+    // cmd /s strips the outer pair. Quote each word separately and expand
+    // literal percent signs once, without interpreting caller environment names.
+    static ProcessStartInfo Batch(string[] args, int start) {
+        var command = new StringBuilder("/d /v:off /s /c \"");
+        for (int i = start; i < args.Length; i++) {
+            string word = args[i];
+            if (word.IndexOfAny(new char[] { '"', '\r', '\n' }) >= 0)
+                throw new ArgumentException("Batch arguments cannot contain double quotes or line breaks. Use the underlying executable.");
+            if (i > start) command.Append(' ');
+            bool quote = word.Length == 0 || word.IndexOfAny(" \t&|<>()^%!,".ToCharArray()) >= 0;
+            if (quote) command.Append('"');
+            command.Append(word.Replace("%", "%TACT_PERCENT%"));
+            if (quote) command.Append('"');
+        }
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            command.Append('"').ToString()) { UseShellExecute = false };
+        info.EnvironmentVariables["TACT_PERCENT"] = "%";
+        return info;
+    }
     static int Run(string[] args) {
         bool trace = false;
         Heavy needed = Heavy.None;
@@ -298,17 +317,17 @@ internal static class Tact
         int cap = pool.Share;
         SetCap(cap);
         string file = args[start];
-        var argv = new StringBuilder();
+        ProcessStartInfo launch;
         if (file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
-            // Keep batch arguments as data when crossing into PowerShell.
-            argv.Append("-NoProfile -CommandWithArgs ").Append(Quote("$ErrorActionPreference = 'Stop'; $exe = $args[0]; $rest = @($args | Select-Object -Skip 1); & $exe @rest; exit $LASTEXITCODE")).Append(' ').Append(Quote(file));
-            file = "pwsh.exe";
+            launch = Batch(args, start);
+        } else {
+            var argv = new StringBuilder();
+            for (int i = start + 1; i < args.Length; i++) {
+                if (argv.Length > 0) argv.Append(' ');
+                argv.Append(Quote(args[i]));
+            }
+            launch = new ProcessStartInfo(file, argv.ToString()) { UseShellExecute = false };
         }
-        for (int i = start + 1; i < args.Length; i++) {
-            if (argv.Length > 0) argv.Append(' ');
-            argv.Append(Quote(args[i]));
-        }
-        var launch = new ProcessStartInfo(file, argv.ToString()) { UseShellExecute = false };
         using (Process child = Process.Start(launch)) {
             try {
                 return Watch(child, trace, pool, before, cap);
