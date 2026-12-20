@@ -55,12 +55,13 @@ case "$platform" in
     *) echo 'Tact: expected macOS or Linux.' >&2; exit 1 ;;
 esac
 
-# Try a whole set without sleeping on a partial allocation.
+# Release partial allocations before the next retry.
 take() {
     slot=$pool/$1.lock
     if [ "$platform" = Darwin ]; then
         : >> "$slot"
-        if zsystem flock -t 0 -e -f fd "$slot"; then
+        # zsh 5.9 reports contention as a timeout only with a positive interval.
+        if zsystem flock -t 0.01 -e -f fd "$slot"; then
             held="$held $fd"
             return 0
         else
