@@ -13,6 +13,10 @@ mkdir -p "$CODEX_HOME/scripts"
 tact=$CODEX_HOME/scripts/tact
 install -m 755 "$src/tact.sh" "$tact"
 cd "$tmp"
+"$tact" --trace --io true 2>plain
+grep -q 'cpu=nice' plain
+install -m 644 "$src/tact-cpu.pl" "$CODEX_HOME/scripts/tact-cpu.pl"
+perl -c "$src/tact-cpu.pl"
 
 "$tact" sh -c '[ "$#" -eq 3 ] && [ "$1" = "two words" ] && [ "$2" = "" ] && [ "$3" = "a&b" ]' sh 'two words' '' 'a&b'
 rc=0
@@ -31,9 +35,10 @@ wait_for() {
     done
 }
 
-"$tact" --gpu sh -c 'echo ready >owner; exec sleep 30' &
+"$tact" --trace --gpu sh -c 'echo ready >owner; exec sleep 30' 2>owner.trace &
 owner=$!
 wait_for ready owner
+grep -q cpu=adaptive owner.trace || { cat owner.trace; exit 1; }
 before=$(ps -o nice= -p "$$")
 after=$(ps -o nice= -p "$owner")
 echo "nice: parent=$before task=$after"
@@ -62,3 +67,35 @@ rc=0
 grep -q 'nested resource request' nested
 "$tact" --gpu --ram --io true
 echo 'PASS nested request and combined resource reuse'
+
+# A saturated foreground group should yield CPU and reclaim its share after a peer exits.
+if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi
+"$tact" --trace sh -c '
+    for i in $(seq 1 "$1"); do
+        perl -e "alarm 18; 1 while 1" &
+    done
+    wait
+' sh "$cores" </dev/null 2>cpu.trace &
+owner=$!
+wait_for 'tasks=1 ' cpu.trace
+"$tact" --trace sleep 30 </dev/null 2>peer.trace &
+waiter=$!
+wait_for 'tasks=2 ' cpu.trace
+kill -TERM "$waiter"
+wait "$waiter" || :
+waiter=''
+n=0
+until [ "$(grep -c 'tasks=1 ' cpu.trace)" -ge 2 ]; do
+    n=$((n+1))
+    if [ "$n" -ge 100 ]; then cat cpu.trace; exit 1; fi
+    sleep 0.1
+done
+kill -TERM "$owner"
+wait "$owner" || :
+owner=''
+cat cpu.trace
+awk '/tasks=2 / { if ($3 != "cap=0.0%" && $5 != "duty=100.0%") busy=1 }
+     /tasks=1 / && busy { recovered=1 }
+     END { exit !recovered }' cpu.trace
+test -z "$(find "$CODEX_HOME/tact" -name 'cpu.*' -print)"
+echo 'PASS adaptive CPU share, process group cancellation and recovery'

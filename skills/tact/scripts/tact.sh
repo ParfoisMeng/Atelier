@@ -29,12 +29,22 @@ log() {
     if [ "$trace" = 1 ]; then printf '%s\n' "$1" >&2; fi
 }
 
-if [ "$ram$gpu$io" = 000 ]; then
-    log 'nice=+10'
-    exec nice -n 10 "$@"
-fi
-
 pool=${CODEX_HOME:-"$HOME/.codex"}/tact
+run_task() {
+    helper=$(dirname "$0")/tact-cpu.pl
+    # Terminal readers need to stay in their original foreground group.
+    if [ ! -t 0 ] && [ -z "${TACT_CPU_OWNER:-}" ] && [ -r "$helper" ] &&
+       command -v perl >/dev/null 2>&1 &&
+       perl -MPOSIX -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -MList::Util -e 1 2>/dev/null &&
+       mkdir -p "$pool"; then
+        exec nice -n 10 perl "$helper" "$trace" "$pool" "$@"
+    fi
+    log 'cpu=nice nice=+10'
+    exec nice -n 10 "$@"
+}
+
+if [ "$ram$gpu$io" = 000 ]; then run_task "$@"; fi
+
 # Reopening an inherited lock descriptor can release the outer reservation.
 if [ "${TACT_HEAVY_OWNER:-}" = "$pool" ]; then
     echo 'Tact: nested resource request. Put all flags on the outer command.' >&2
@@ -103,4 +113,4 @@ done
 
 export TACT_HEAVY_OWNER="$pool"
 log "acquired ram=$ram gpu=$gpu io=$io nice=+10"
-exec nice -n 10 "$@"
+run_task "$@"
