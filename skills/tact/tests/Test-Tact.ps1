@@ -129,6 +129,13 @@ Start-Sleep -Seconds 30
     Assert-AutoSlot 'IO' @('--io','report.cmd','out.xlsx')
     'PASS automatic resource slots, CPU-only encoder and explicit override'
 
+    $dest = New-Item -ItemType Directory -Path (Join-Path $root 'copy target')
+    $copy = Start-ProbeProcess @('--trace', 'xcopy.exe', $worker, $dest.FullName, '/Y', '/Q')
+    Assert-Exit $copy 0
+    $saved = Join-Path $dest.FullName 'worker.ps1'
+    if ([IO.File]::ReadAllText($saved) -cne [IO.File]::ReadAllText($worker)) { throw 'Copy differs' }
+    'PASS xcopy with switches and paths containing spaces'
+
     $batch = Join-Path $root 'test command.cmd'
     $absent = Start-ProbeProcess @($batch)
     if (!$absent.WaitForExit(5000) -or $absent.ExitCode -eq 0) { throw 'Missing batch command did not fail' }

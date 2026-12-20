@@ -329,6 +329,8 @@ internal static class Tact
 
     // Forward arguments to a Windows executable, including empty strings and quoted paths.
     static string Quote(string value) {
+        // Native tools such as xcopy parse quoted switches as paths.
+        if (value.Length > 0 && value.IndexOfAny(" \t\r\n\"&|<>()^".ToCharArray()) < 0) return value;
         var b = new StringBuilder("\"");
         int slashes = 0;
         foreach (char c in value) {
