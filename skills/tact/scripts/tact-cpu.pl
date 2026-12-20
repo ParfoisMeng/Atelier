@@ -124,6 +124,11 @@ for my $sig (qw(INT TERM HUP)) {
         kill 'CONT', -$worker;
     };
 }
+# Both STOP and CONT can interrupt sleep with SIGCHLD on Linux.
+sub pace {
+    my $until = now() + shift;
+    while (!$ending && (my $left = $until - now()) > 0) { sleep($left) }
+}
 $SIG{CHLD} = sub {};
 my $duty = 1;
 warn "cpu=adaptive group=$worker\n" if $trace;
@@ -135,11 +140,9 @@ while (waitpid($worker, WNOHANG) == 0) {
     }
     if (!$ending && $duty < 0.99 && ($guard || start_guard())) {
         kill 'STOP', -$worker;
-        # The stop itself can wake sleep with SIGCHLD on Linux.
-        my $resume = now() + 0.20 * (1 - $duty);
-        while (!$ending && (my $left = $resume - now()) > 0) { sleep($left) }
+        pace(0.20 * (1 - $duty));
         kill 'CONT', -$worker;
-        sleep(0.20 * $duty);
+        pace(0.20 * $duty);
     } else {
         sleep(0.2);
     }
