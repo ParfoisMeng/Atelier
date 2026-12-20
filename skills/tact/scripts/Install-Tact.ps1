@@ -22,7 +22,16 @@ if ($Update -or !(Test-Path -LiteralPath $exe)) {
     }
     if ($LASTEXITCODE) { throw "Tact build failed ($LASTEXITCODE)" }
     if (Test-Path -LiteralPath $exe) {
-        [IO.File]::Replace($next, $exe, [System.Management.Automation.Language.NullString]::Value)
+        # A recently started executable can still have an open image handle.
+        for ($retry = 0; ; $retry++) {
+            try {
+                [IO.File]::Replace($next, $exe, [System.Management.Automation.Language.NullString]::Value)
+                break
+            } catch {
+                if ($retry -ge 10 -or ($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+                Start-Sleep -Milliseconds 300
+            }
+        }
     } else {
         [IO.File]::Move($next, $exe)
     }

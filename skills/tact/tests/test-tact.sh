@@ -80,22 +80,45 @@ chmod +x ffmpeg
 grep -q 'acquired ram=0 gpu=1 io=0' hw.trace
 "$tact" --trace ./ffmpeg -c:v libx264 2>sw.trace
 if grep -q acquired sw.trace; then exit 1; fi
-"$tact" --trace sh -c 'echo ready >loaded; exec sleep 30' sh 'input data.CSV' 2>ram.trace &
+"$tact" --trace --ram sh -c 'echo ready >loaded; exec sleep 30' 2>ram.trace &
 owner=$!
 wait_for ready loaded
 grep -q 'acquired ram=1 gpu=0 io=0' ram.trace
-"$tact" --trace cat 'input data.CSV' >readback 2>blocked &
+"$tact" --trace --ram cat 'input data.CSV' >readback 2>blocked &
 waiter=$!
 wait_for waiting blocked
-"$tact" --trace --io cat 'input data.CSV' >stream 2>stream.trace
-grep -q 'acquired ram=0 gpu=0 io=1' stream.trace
+"$tact" --trace cat 'input data.CSV' >stream 2>stream.trace
+if grep -q acquired stream.trace; then exit 1; fi
+"$tact" --trace true future.xlsx 2>output.trace
+if grep -q acquired output.trace; then exit 1; fi
+[ ! -s readback ]
 kill -TERM "$owner"
 wait "$owner" || :
 owner=''
 wait "$waiter"
 waiter=''
 cmp readback stream
-echo 'PASS automatic slots, queuing, explicit override and CPU-only encoder'
+echo 'PASS explicit memory lock, small table bypass, automatic copy and hardware encoder slots'
+
+# Supply synthetic OS readings to an isolated launcher, never exhaust the runner.
+probe=$CODEX_HOME/scripts/probe
+case "$(uname -s)" in
+    Darwin) sed 's@/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level@cat level@' "$tact" >"$probe" ;;
+    Linux) sed 's@/proc/meminfo@meminfo@' "$tact" >"$probe" ;;
+esac
+chmod +x "$probe"
+echo 4 >level
+printf 'MemTotal: 8388608 kB\nMemAvailable: 524288 kB\n' >meminfo
+"$probe" sh -c 'echo done >ran' 2>memory.trace &
+waiter=$!
+wait_for 'low memory' memory.trace
+[ ! -e ran ]
+echo 1 >level
+printf 'MemTotal: 8388608 kB\nMemAvailable: 2097152 kB\n' >meminfo
+wait "$waiter"
+waiter=''
+grep -q done ran
+echo 'PASS memory pressure defers opaque commands until recovery'
 
 # A saturated foreground group should yield CPU and reclaim its share after a peer exits.
 if [ "$(uname -s)" = Darwin ]; then cores=$(sysctl -n hw.logicalcpu); else cores=$(getconf _NPROCESSORS_ONLN); fi

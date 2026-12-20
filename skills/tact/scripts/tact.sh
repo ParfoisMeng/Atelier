@@ -35,18 +35,12 @@ if [ "$ram$gpu$io" = 000 ]; then
     tool=${1##*/}
     case "$tool" in
         robocopy|xcopy|rsync|cp|tar|7z|zip|unzip) io=1 ;;
-        *)
+        ffmpeg)
             prev=''
             for word in "$@"; do
-                if [ "$tool" = ffmpeg ]; then
-                    if [ "$prev" = -hwaccel ] && [ "$word" != none ]; then gpu=1; break; fi
-                    case "$word" in
-                        *_nvenc|*_qsv|*_amf|*_videotoolbox|*_vaapi) gpu=1; break ;;
-                    esac
-                fi
+                if [ "$prev" = -hwaccel ] && [ "$word" != none ]; then gpu=1; break; fi
                 case "$word" in
-                    *.[cC][sS][vV]|*.[tT][sS][vV]|*.[xX][lL][sS]|*.[xX][lL][sS][xX]|*.[pP][aA][rR][qQ][uU][eE][tT])
-                        ram=1; break ;;
+                    *_nvenc|*_qsv|*_amf|*_videotoolbox|*_vaapi) gpu=1; break ;;
                 esac
                 prev=$word
             done ;;
@@ -67,7 +61,32 @@ run_task() {
     exec nice -n 10 "$@"
 }
 
-if [ "$ram$gpu$io" = 000 ]; then run_task "$@"; fi
+# Use the host's pressure signal. Unknown readings do not block a command.
+low_memory() {
+    case "$platform" in
+        Darwin) [ "$(/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)" = 4 ] ;;
+        Linux)
+            awk '/^MemTotal:/ { floor = $2 / 10; if (floor > 2097152) floor = 2097152 }
+                 /^MemAvailable:/ { free = $2; found = 1 }
+                 END { exit !(found && free < floor) }' /proc/meminfo 2>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+wait_for_memory() {
+    waited=0
+    while low_memory; do
+        if [ "$waited" -eq 0 ]; then
+            echo 'Tact: low memory, waiting up to 60s before starting.' >&2
+        elif [ "$waited" -ge 60 ]; then
+            echo 'Tact: memory still low. Command not started.' >&2
+            exit 75
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
+if [ "$ram$gpu$io" = 000 ]; then wait_for_memory; run_task "$@"; fi
 
 # Reopening an inherited lock descriptor can release the outer reservation.
 if [ "${TACT_HEAVY_OWNER:-}" = "$pool" ]; then
@@ -124,7 +143,7 @@ acquire() {
 }
 
 held='' waiting=0
-until acquire; do
+until wait_for_memory && acquire; do
     if [ "$platform" = Darwin ]; then
         for fd in $held; do zsystem flock -u "$fd"; done
         held=''

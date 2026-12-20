@@ -70,21 +70,28 @@ internal static class Tact
     }
     struct Sample {
         public long total, idle, task;
-        public int freeMiB;
+        public int freeMiB, totalMiB;
         public uint processes;
         public bool interactive;
     }
+    static Memory ReadMemory() {
+        var m = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
+        Check(GlobalMemoryStatusEx(ref m));
+        return m;
+    }
+    static int Available(Memory m) { return (int)(Math.Min(m.available, m.availablePage) >> 20); }
+    static int Reserve(int totalMiB) { return Math.Min(2048, totalMiB / 10); }
+
     static Sample Read() {
         long idle, kernel, user;
         Accounting a;
-        var m = new Memory { length = (uint)Marshal.SizeOf(typeof(Memory)) };
+        var m = ReadMemory();
         var input = new LastInput { size = (uint)Marshal.SizeOf(typeof(LastInput)) };
         Check(GetSystemTimes(out idle, out kernel, out user));
         Check(QueryInformationJobObject(job, 1, out a, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero));
-        Check(GlobalMemoryStatusEx(ref m));
         return new Sample {
             total = kernel + user, idle = idle, task = a.user + a.kernel,
-            freeMiB = (int)(Math.Min(m.available, m.availablePage) >> 20), processes = a.active,
+            freeMiB = Available(m), totalMiB = (int)(m.physical >> 20), processes = a.active,
             interactive = !GetLastInputInfo(ref input) || unchecked(GetTickCount() - input.time) < 20000
         };
     }
@@ -114,10 +121,21 @@ internal static class Tact
             return false;
         }
         // Only the heavy phase reserves a slot. Waiters hold neither slots nor CPU shares.
-        public void Acquire(Heavy needed, bool trace) {
-            if (needed == Heavy.None) return;
+        public bool Acquire(Heavy needed, bool trace) {
             bool waiting = false;
+            int lowMs = 0;
             while (true) {
+                // Recheck after slot contention. Memory waiters must hold no slots.
+                var memory = ReadMemory();
+                if (Available(memory) < Reserve((int)(memory.physical >> 20))) {
+                    if (lowMs == 0) Console.Error.WriteLine("Tact: low memory, waiting up to 60s before starting.");
+                    if (lowMs >= 60000) return false;
+                    System.Threading.Thread.Sleep(SampleMs);
+                    lowMs += SampleMs;
+                    continue;
+                }
+                lowMs = 0;
+                if (needed == Heavy.None) return true;
                 int held = 0;
                 for (int bit = 1; bit <= (int)Heavy.IO; bit <<= 1) {
                     if (((int)needed & bit) == 0) continue;
@@ -126,7 +144,7 @@ internal static class Tact
                 }
                 if (held == (int)needed) {
                     if (trace) Console.Error.WriteLine("acquired={0}", needed);
-                    return;
+                    return true;
                 }
                 for (int bit = 1; bit <= (int)Heavy.IO; bit <<= 1)
                     if ((held & bit) != 0) Release(End + bit);
@@ -230,7 +248,9 @@ internal static class Tact
                 if (Leader && !joining) {
                     int goal = now.interactive ? 65 : 85;
                     int estimate = goal - (int)Math.Round(Math.Max(0, busy - managed));
-                    int memory = 5 + (now.freeMiB - 2048) * 80 / 3072;
+                    int floor = Reserve(now.totalMiB);
+                    int normal = Math.Min(5120, now.totalMiB / 4);
+                    int memory = 5 + (now.freeMiB - floor) * 80 / (normal - floor);
                     int next = Math.Min(goal, Median(Math.Max(5, Math.Min(memory, estimate)), ref previous, ref older));
                     if (next <= budget - 5 || next >= budget + 10) Publish((next + 2) / 5 * 5);
                 }
@@ -285,15 +305,12 @@ internal static class Tact
             case "robocopy": case "xcopy": case "rsync": case "cp":
             case "tar": case "7z": case "zip": case "unzip": return Heavy.IO;
         }
+        if (tool != "ffmpeg") return Heavy.None;
         for (int i = start + 1; i < args.Length; ++i) {
             string arg = args[i].ToLowerInvariant();
-            if (tool == "ffmpeg") {
-                if (arg == "-hwaccel" && i + 1 < args.Length && args[i+1] != "none") return Heavy.Gpu;
-                if (arg.EndsWith("_nvenc") || arg.EndsWith("_qsv") || arg.EndsWith("_amf") ||
-                    arg.EndsWith("_videotoolbox") || arg.EndsWith("_vaapi")) return Heavy.Gpu;
-            }
-            if (arg.EndsWith(".csv") || arg.EndsWith(".tsv") || arg.EndsWith(".xlsx") ||
-                arg.EndsWith(".xls") || arg.EndsWith(".parquet")) return Heavy.Ram;
+            if (arg == "-hwaccel" && i + 1 < args.Length && args[i+1] != "none") return Heavy.Gpu;
+            if (arg.EndsWith("_nvenc") || arg.EndsWith("_qsv") || arg.EndsWith("_amf") ||
+                arg.EndsWith("_videotoolbox") || arg.EndsWith("_vaapi")) return Heavy.Gpu;
         }
         return Heavy.None;
     }
@@ -324,7 +341,10 @@ internal static class Tact
         };
         Check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)));
         using (var pool = new Pool()) {
-            pool.Acquire(needed, trace);
+            if (!pool.Acquire(needed, trace)) {
+                Console.Error.WriteLine("Tact: memory still low. Command not started.");
+                return 75;
+            }
             if (needed != Heavy.None)
                 Environment.SetEnvironmentVariable(HeavyOwner, typeof(Tact).Assembly.Location);
             return Launch(args, start, trace, pool);

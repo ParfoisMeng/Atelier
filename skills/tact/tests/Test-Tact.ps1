@@ -117,7 +117,10 @@ Start-Sleep -Seconds 30
         if ($expected -and $log -notmatch "acquired=$expected") { throw "Expected $expected in $log" }
         if (!$expected -and $log -match 'acquired=') { throw "Unexpected slot: $log" }
     }
-    Assert-AutoSlot 'Ram' @('report.cmd','sales detail.CSV')
+    Set-Content -LiteralPath (Join-Path $root 'sales detail.CSV') -Value 'item,amount'
+    Assert-AutoSlot '' @('report.cmd','sales detail.CSV')
+    Assert-AutoSlot '' @('report.cmd','future.xlsx')
+    Assert-AutoSlot 'Ram' @('--ram','report.cmd','sales detail.CSV')
     Assert-AutoSlot 'IO' @('rsync.cmd','data.csv','out')
     Assert-AutoSlot 'Gpu' @('ffmpeg.cmd','-c:v','h264_nvenc')
     Assert-AutoSlot '' @('ffmpeg.cmd','-c:v','libx264')
