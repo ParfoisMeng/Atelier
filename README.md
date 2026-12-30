@@ -17,7 +17,7 @@
 章法写进全局指令，每次开始工作时生效。可以单独使用，无需安装技能。把这句话发给 Codex 即可安装或更新。
 
 ```text
-请读取 https://raw.githubusercontent.com/ParfoisMeng/Atelier/main/instructions/method.md ，把“Method · 章法（交付准则）”整节合并到实际生效的个人全局 AGENTS.md。已有同名章节就原位更新，保留其他内容和工作区约定。
+请读取 https://raw.githubusercontent.com/ParfoisMeng/Atelier/main/instructions/method.md ，把“Method · 章法（交付准则）”整节合并到实际生效的个人全局 AGENTS.md。更新前对照现有章节，把通用改动合入原处，保留本机补充、其他章节和工作区约定，回读核对差异。
 ```
 
 [原文来源与许可](instructions/NOTICE.md)
@@ -32,7 +32,7 @@
 
 **把心中所想，说到点上。**
 
-你用自己的话描述问题，达意会主动点出贴切的专业说法，顺带解释它在这里有什么用。要和别人沟通时，还能把原意整理成能直接发出去的文字。
+你用自己的话描述问题，达意会主动点出贴切的专业说法，顺带解释它在这里有什么用。给它一份零散的材料，说明写给谁，它会保留原意，按读者需要补足背景，整理成能直接发出去的文字。你没听懂时，达意会换个角度补上跳过的步骤。你质疑结论时，它会回头核对判断标准和证据。
 
 **办公 · 月报里的一句话**
 
@@ -48,7 +48,7 @@
 
 ```text
 请安装或更新个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/articulate
-请把已安装的 articulate 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，同一节就地更新，保留其他内容和工作区约定。
+请把已安装的 articulate 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，更新前核对现有章节，保留本机补充、其他章节和工作区约定，合并后回读。
 ```
 
 ### [Tact · 分寸](skills/tact/SKILL.md)
@@ -89,7 +89,7 @@ AI 把本地重任务交给分寸。启动前，分寸先看电脑还剩多少�
 
 ```text
 请安装或更新个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tact 并按当前系统安装或更新调度器，运行技能中的采样验证，告诉我实际生效的模式。
-请把已安装的 tact 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，同一节就地更新，保留其他内容和工作区约定。
+请把已安装的 tact 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，更新前核对现有章节，保留本机补充、其他章节和工作区约定，合并后回读。
 ```
 
 **安装环境**　Windows x64 可用系统自带的 Windows PowerShell 5.1 和 .NET Framework。macOS 和 Linux 优先用本机已有的 Perl 和标准模块来调节非交互任务的平均 CPU 用量，条件不满足时自动降低任务优先级。Linux 的资源排队需要 `flock`。详见[安装和调度说明](skills/tact/SKILL.md)。
@@ -116,11 +116,28 @@ AI 把本地重任务交给分寸。启动前，分寸先看电脑还剩多少�
 
 井然从之前的记录里找到旅行相册模板，沿用你喜欢的留白版式，封面和内页都从云南这批照片里选。你不用翻出半年前的对话，再讲一遍怎么排版。
 
+**换个项目，也能用上以前的方法**
+
+上次核对的是两期报名名单，这次比较两批设备。两份清单里都有“灰雁”，它们是同一台吗？井然会找出核对同名记录的经验，再看这次的出厂编号能不能用来识别设备。旧名单留在原项目。
+
 从第一份需要接着做的成果开始，井然就会维护进展。它优先沿用项目文档或个人笔记。缺少固定入口时，在获准的个人目录里用 `projects.md` 记录去哪里找。换对话后需要仍有权限读到对应记录和原件。
+
+普通续做直接沿用原记录。说“把这项工作交给另一位同事，重点交代还没确认的数字”，井然会按接手者的需要[导出交接文档](skills/tend/references/work.md#导出交接文档)，给出核对入口和下一步。
+
+遇到返工，井然会[从反馈中学习](skills/tend/references/update.md#从反馈中学习)。例如，明明记过表格颜色的含义，统计时却没找到，就把查询入口写成“核对工作范围时看颜色说明”。具体含义仍只在项目里维护。单独查阅偏好或经验时，用技能入口中的查询方法即可。
+
+遇到复杂任务或反复返工，井然会先看有没有更合适的方法。比如说“每周都要重复对账，有没有现成做法”，它会按用途查找已启用的技能。需要点名的技能会给出建议和调用方式。详见[发现现有技能](skills/tend/SKILL.md#发现现有技能)。
+
+井然通过本机 Codex CLI 取得技能目录，在 Codex 主目录的 `cache/tend/` 保存检索信息和来源文件状态。普通项目共享 `global.json`。遇到项目的 `.agents/skills/`、`.codex/skills/` 或 `.codex/config.toml`，按相关目录范围单独缓存，子目录沿用，嵌套仓库单独处理。刷新时也会排除生效配置明确停用的技能。
+
+日常查询只读缓存，不在启动时加载清单。技能增删、说明或启停配置改变后，下次查询刷新受影响的缓存。首次获取和刷新可能需要审批。目录与实际不符时可运行 `node <井然目录>/scripts/skills.mjs --refresh <关键词>`。
+
+跨项目的个人偏好和通用经验保存在个人目录，随时可以问“你记得我有哪些习惯，哪些还拿不准？” [个人记忆用法](skills/tend/references/personal.md)说明如何查阅、修正，以及如何选择在会话启动时带入少量常用偏好。启动提示可选，普通任务无须逐轮注入记忆。
 
 ```text
 请安装或更新个人技能 https://github.com/ParfoisMeng/Atelier/tree/main/skills/tend
-请把已安装的 tend 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，同一节就地更新，保留其他内容和工作区约定。
+在已安装的 tend 目录用 npm install --ignore-scripts --no-audit --no-fund 安装本地分词器，用 node scripts/recall.mjs check 核对常用提示。
+请把已安装的 tend 目录里 instructions.md 的内容合并到实际生效的全局 AGENTS.md，更新前核对现有章节，保留本机补充、其他章节和工作区约定，合并后回读。
 ```
 
 ---

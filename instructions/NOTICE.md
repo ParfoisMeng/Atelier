@@ -15,7 +15,9 @@
 | [gstack · Attack the Premise](https://github.com/garrytan/gstack/blob/main/ETHOS.md#5-attack-the-premise) 与 [Waza · Hunt](https://github.com/tw93/Waza/blob/main/skills/hunt/SKILL.md#L43) | 合并节译同一前提下两次修正仍未通过同一验收时的判断，以及如何用一次针对性检查推翻假设。本地限定为现有依据不足且结果会改变做法时才检查。已有反证时直接换思路。 |
 | [OpenAI · Playwright Interactive](https://github.com/openai/skills/blob/main/skills/.curated/playwright-interactive/SKILL.md#L50) | 节译关键视觉要求的验收方法。将主观要求落实到可观察的成品特征。 |
 
-复杂问题主动考虑其他解释、用户要求反思时重审前提和遗漏，是本地补充。
+交付时展示变化、提供前后证据和说明可逆性的做法参考 [Matt Pocock Skills](https://github.com/mattpocock/skills/tree/558baad362af1352fb24c7998d758ba15ed8d581/skills) 的 `pr`，其中用简图说明变化的做法源自 Dex Horthy 的 [show-me](https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md)。
+
+复杂问题主动考虑其他解释、用户要求反思时重审前提和遗漏，以及通用需求先评估成熟方案、复用条件和维护成本，均为本地补充。
 
 ## 第三方许可
 

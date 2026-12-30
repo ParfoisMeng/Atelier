@@ -1,0 +1,7 @@
+{
+  "name": "tend",
+  "private": true,
+  "dependencies": {
+    "gpt-tokenizer": "4.1.2"
+  }
+}
