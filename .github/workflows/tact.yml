@@ -1,9 +1,19 @@
 name: Tact
 on:
   push:
-    paths: ['skills/tact/**', '.github/workflows/tact.yml']
+    paths:
+      - 'skills/tact/scripts/**'
+      - 'skills/tact/tests/**'
+      - '!skills/tact/**/*.md'
+      - 'skills/tact/.gitattributes'
+      - '.github/workflows/tact.yml'
   pull_request:
-    paths: ['skills/tact/**', '.github/workflows/tact.yml']
+    paths:
+      - 'skills/tact/scripts/**'
+      - 'skills/tact/tests/**'
+      - '!skills/tact/**/*.md'
+      - 'skills/tact/.gitattributes'
+      - '.github/workflows/tact.yml'
 permissions:
   contents: read
 
