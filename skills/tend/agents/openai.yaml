@@ -1,4 +1,4 @@
 interface:
   display_name: "Tend · 井然"
-  short_description: "接续或交接工作，记住你的偏好，从实际反馈中提炼下次用得上的经验。"
+  short_description: "整理对话标题，适时提醒换对话，接续工作，记住偏好和经验。"
   default_prompt: "$tend 测试结果到了，出这周的周报吧。"
